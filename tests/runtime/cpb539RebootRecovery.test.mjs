@@ -55,8 +55,15 @@ test('JPL POS lease refusal remains fail-closed but schedules retry/backoff', ()
 })
 
 test('regular stop and suspend await owner-matched JPL disconnect and release', () => {
-  assert.match(server, /await \(runtime\?\.stop\(\) \?\? Promise\.resolve\(\)\)/)
-  assert.match(server, /await shutdownJplTcpAdapter\(\)/)
+  const runtimeStop = sourceBetween(
+    server, '  const stopRuntimeOnce = () => {', '\n  const acknowledgeSuspend =',
+  )
+  assert.match(runtimeStop, /await Promise\.allSettled\(\[\s*runtime\?\.stop\(\),\s*watcher\?\.\(\),\s*\]\)/)
+  assert.match(runtimeStop, /results\.some\(result => result\.status === 'rejected'\)/)
+  assert.match(runtimeStop, /await shutdownJplTcpAdapter\(\)/)
+  assert.match(runtimeStop, /await drainRuntimeBusListeners\(\)/)
+  assert.match(server, /await withinDeadline\(stopRuntimeOnce\(\), 9000\)/)
+  assert.match(server, /void stopRuntimeOnce\(\)\.catch\(/)
   const stop = sourceBetween(
     lifecycle, 'export const shutdownJplTcpAdapter =', '\nconst scheduleReconnect =',
   )
@@ -102,4 +109,47 @@ test('failed i18n bootstrap is retried; concurrent callers share attempt and suc
   assert.equal(attempts, 2, 'next page request must be able to retry')
   await bootstrap()
   assert.equal(attempts, 2, 'successful initialization remains cached')
+})
+
+test('shared runtime stop waits for both stop handles before JPL teardown and drains bus on failure', async () => {
+  const implementation = sourceBetween(
+    server, '  const stopRuntimeOnce = () => {', '\n  const acknowledgeSuspend =',
+  )
+  for (const failing of [false, true]) {
+    const events = []
+    let finishRuntime
+    let finishWatcher
+    let failWatcher
+    const runtimeWork = new Promise(resolve => { finishRuntime = resolve })
+    const watcherWork = new Promise((resolve, reject) => {
+      finishWatcher = resolve
+      failWatcher = reject
+    })
+    const stopRuntimeOnce = runInNewContext(
+      'let runtimeStop = null; let stopForecourtConfigWatcher = watcherStop;\n' +
+        implementation + '\nstopRuntimeOnce',
+      {
+        runtime: { stop: () => { events.push('runtime'); return runtimeWork } },
+        watcherStop: () => { events.push('watcher'); return watcherWork },
+        beginJplSuspension: () => events.push('inhibit JPL reconnect'),
+        shutdownJplTcpAdapter: async () => { events.push('JPL teardown') },
+        drainRuntimeBusListeners: async () => { events.push('bus drain') },
+      },
+    )
+    const work = stopRuntimeOnce()
+    assert.equal(stopRuntimeOnce(), work, 'stop callers must share completion')
+    const outcome = failing
+      ? assert.rejects(work, /runtime or configuration watcher stop failed/)
+      : work
+    assert.deepEqual(events, ['inhibit JPL reconnect', 'runtime', 'watcher'])
+    if (failing) failWatcher(new Error('watcher failure'))
+    else finishWatcher()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(events, ['inhibit JPL reconnect', 'runtime', 'watcher'])
+    finishRuntime()
+    await outcome
+    assert.deepEqual(events, [
+      'inhibit JPL reconnect', 'runtime', 'watcher', 'JPL teardown', 'bus drain',
+    ])
+  }
 })
