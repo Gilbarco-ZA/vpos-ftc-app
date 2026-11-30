@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import net from 'net'
 
 import { upsertProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
@@ -52,6 +53,7 @@ export function startPrinterConnectivityWorker(opts?: {
   const pollMs = Math.max(1_000, Number(opts?.pollMs ?? DEFAULT_POLL_MS))
   const timeoutMs = Math.max(250, Number(opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS))
   let stopped = false
+  const drain = createWorkerDrain()
   let tickInFlight = false
 
   async function tick() {
@@ -109,14 +111,15 @@ export function startPrinterConnectivityWorker(opts?: {
     }
   }
 
-  const timer = setInterval(() => void tick(), pollMs)
+  const timer = setInterval(() => void drain.track(tick()), pollMs)
   timer.unref?.()
-  void tick()
+  void drain.track(tick())
 
   return {
-    stop: () => {
+    stop: async () => {
       stopped = true
       clearInterval(timer)
+      await drain.stop()
     },
   }
 }

@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import { query, queryOne } from '@/src/platform/db/postgres'
 import { upsertProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
 import { getStationId } from '@/src/shared/utils/getStationId'
@@ -314,6 +315,7 @@ export function startTanzaniaDailyTotalsWorker(opts?: {
   const stationId = opts?.stationId || getStationId()
   const pollMs = Math.max(10_000, opts?.pollMs ?? DEFAULT_POLL_MS)
   let stopped = false
+  const drain = createWorkerDrain()
   let running = false
 
   const tick = async () => {
@@ -370,14 +372,15 @@ export function startTanzaniaDailyTotalsWorker(opts?: {
     }
   }
 
-  void tick()
-  const timer = setInterval(() => void tick(), pollMs)
+  void drain.track(tick())
+  const timer = setInterval(() => void drain.track(tick()), pollMs)
   timer.unref?.()
 
   const controller = {
-    stop: () => {
+    stop: async () => {
       stopped = true
       clearInterval(timer)
+      await drain.stop()
       if (globalThis.__vposTanzaniaDailyTotalsWorkerController === controller) {
         globalThis.__vposTanzaniaDailyTotalsWorkerController = undefined
       }

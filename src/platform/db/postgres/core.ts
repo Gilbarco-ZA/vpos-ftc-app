@@ -73,10 +73,16 @@ export const getPool = (): Pool => {
     globals.__vposPostgresPoolCreatedAt = Date.now()
 
     // pg emits errors on checked-out clients as well as on the idle pool.
+    // Pool acquire/release events distinguish an idle connection being closed
+    // by the platform from a connection whose owner may have unfinished work.
+    const checkedOut = new WeakSet<PoolClient>()
+    pool.on('acquire', (client) => { checkedOut.add(client) })
+    pool.on('release', (_error, client) => { checkedOut.delete(client) })
+    pool.on('remove', (client) => { checkedOut.delete(client) })
     // Observe client errors without converting failed queries into success.
     pool.on('connect', (client) => {
       client.on('error', (err: Error) => {
-        if (globalThis.__vposLifecycleSuspending) {
+        if (globalThis.__vposLifecycleSuspending && checkedOut.has(client)) {
           globals.__vposPostgresSuspendErrors =
             (globals.__vposPostgresSuspendErrors ?? 0) + 1
         }
@@ -87,6 +93,12 @@ export const getPool = (): Pool => {
     })
 
     pool.on('error', (err: any) => {
+      if (globalThis.__vposLifecycleSuspending && err?.code === '57P01') {
+        // The pool's error event is for an idle client. Do not label normal
+        // platform shutdown of an idle session as a failed persistence write.
+        logger.info('[postgres] idle connection closed by platform during suspend')
+        return
+      }
       logger.error('[postgres]', {
         msg: 'Unexpected error on idle client',
         error: serializeError(err),
@@ -138,6 +150,15 @@ export const getPostgresSuspendDiagnostics = () => {
     queued: pool.waitingCount,
     failed: poolGlobals().__vposPostgresSuspendErrors ?? 0,
   }
+}
+
+// A query/transaction rejection during suspension must remain visible even
+// if a worker catches it for retry, or if the client never emitted an error.
+export function recordPostgresSuspendFailure() {
+  if (!globalThis.__vposLifecycleSuspending) return
+  const globals = poolGlobals()
+  globals.__vposPostgresSuspendErrors =
+    (globals.__vposPostgresSuspendErrors ?? 0) + 1
 }
 
 export const query = async <T extends QueryResultRow = Record<string, unknown>>(
@@ -221,6 +242,7 @@ async function executeQuery<T extends QueryResultRow>(
 
     return result
   } catch (err) {
+    recordPostgresSuspendFailure()
     const duration = Date.now() - start
     if (observe) {
       logDbQuery({
@@ -275,15 +297,20 @@ export const withTransaction = async <T>(
   callback: TransactionCallback<T>,
 ): Promise<T> => {
   const activePool = getPool()
-  const client = await activePool.connect()
+  const client = await activePool.connect().catch((error) => {
+    recordPostgresSuspendFailure()
+    throw error
+  })
 
   let discardClient = false
   try {
     await client.query('BEGIN')
     const result = await callback(client)
-    await client.query('COMMIT')
+    const commit = await client.query('COMMIT')
+    if (commit.command !== 'COMMIT') throw new Error('PostgreSQL transaction did not commit')
     return result
   } catch (error) {
+    recordPostgresSuspendFailure()
     try {
       await client.query('ROLLBACK')
     } catch (rollbackError) {
@@ -329,6 +356,7 @@ export const txQuery = async <
 
     return result
   } catch (err) {
+    recordPostgresSuspendFailure()
     const duration = Date.now() - start
     logDbQuery({
       adapter: 'postgres',

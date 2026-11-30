@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg'
 
-import { getPool } from '@/src/platform/db/postgres/core'
+import { getPool, recordPostgresSuspendFailure } from '@/src/platform/db/postgres/core'
 import { logger } from '@/src/shared/utils/logger'
 import { serializeError } from '@/src/shared/utils/serializeError'
 
@@ -43,7 +43,8 @@ export async function tryAdvisoryLock(key: string): Promise<boolean> {
     heldLocks.set(key, client)
     return true
   } catch (error) {
-    client.release()
+    recordPostgresSuspendFailure()
+    client.release(true)
     throw error
   }
 }
@@ -54,15 +55,18 @@ export async function advisoryUnlock(key: string): Promise<void> {
   if (!client) return
 
   heldLocks.delete(key)
+  let discardClient = false
   try {
     await client.query('SELECT pg_advisory_unlock(hashtext($1))', [key])
   } catch (error) {
+    discardClient = true
+    recordPostgresSuspendFailure()
     logger.error('[postgres]', {
       msg: 'failed to release advisory lock on owning session',
       key,
       error: serializeError(error),
     })
   } finally {
-    client.release()
+    client.release(discardClient)
   }
 }

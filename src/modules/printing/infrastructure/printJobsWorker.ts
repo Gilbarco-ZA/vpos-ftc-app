@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import type { PrintJobRow } from '@/src/modules/printing/infrastructure/printJobs'
 
 import { getRuntimeBus } from '@/src/shared/runtime/bus'
@@ -40,6 +41,7 @@ export function startPrintJobsWorker(opts?: { pollMs?: number }) {
   const pollMs = opts?.pollMs ?? DEFAULT_POLL_MS
   const stationId = getStationId()
   let stopped = false
+  const drain = createWorkerDrain()
   const backoff = new PrinterBackoff()
   const idlePoll = new IdlePollPolicy(Math.max(200, Number.isFinite(pollMs) ? pollMs : 1000))
   let waitingForPrinter = false
@@ -81,7 +83,7 @@ export function startPrintJobsWorker(opts?: { pollMs?: number }) {
         }
         if (!job || !printer) {
           idlePoll.completed(false)
-          await new Promise((r) => setTimeout(r, idlePoll.delayMs))
+          await drain.sleep(idlePoll.delayMs)
           continue
         }
 
@@ -165,16 +167,17 @@ export function startPrintJobsWorker(opts?: { pollMs?: number }) {
           })
         }
       } catch {
-        await new Promise((r) => setTimeout(r, Math.max(1000, pollMs)))
+        await drain.sleep(Math.max(1000, pollMs))
       }
     }
   }
 
-  loop()
-
+  const completion = drain.track(loop())
   return {
-    stop: () => {
+    stop: async () => {
       stopped = true
+      await drain.stop()
+      await completion
     },
   }
 }

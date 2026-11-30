@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import {
   queryAll,
   queryOne,
@@ -2176,6 +2177,7 @@ export function startProxyFiscalSenderWorker(opts?: {
   )
 
   let stopped = false
+  const drain = createWorkerDrain()
   let tickRunning = false
   let creditNoteTickRunning = false
   let lastReconcileAt = 0
@@ -2209,7 +2211,7 @@ export function startProxyFiscalSenderWorker(opts?: {
       inFlight.delete(transactionId)
     })
 
-    inFlight.set(transactionId, run)
+    inFlight.set(transactionId, drain.track(run))
   }
 
   async function tick() {
@@ -2295,6 +2297,7 @@ export function startProxyFiscalSenderWorker(opts?: {
       const capacity = Math.max(0, maxInFlight - inFlight.size)
       if (capacity <= 0) return
 
+      if (stopped) return
       const rows = await claimEligibleProxyFiscalizationTransactionsRepo({
         stationId,
         linkingWindowSeconds,
@@ -2333,6 +2336,7 @@ export function startProxyFiscalSenderWorker(opts?: {
       const capacity = Math.max(0, maxInFlight - cnInFlight.size)
       if (capacity <= 0) return
 
+      if (stopped) return
       const items = await claimCreditNoteQueueItems(stationId, capacity)
 
       if (items.length > 0) {
@@ -2359,7 +2363,7 @@ export function startProxyFiscalSenderWorker(opts?: {
           station,
           queueItem: item,
         }).finally(() => cnInFlight.delete(key))
-        cnInFlight.set(key, run)
+        cnInFlight.set(key, drain.track(run))
       }
     } finally {
       creditNoteTickRunning = false
@@ -2368,7 +2372,7 @@ export function startProxyFiscalSenderWorker(opts?: {
 
   const hbTimer = setInterval(
     () =>
-      upsertProcessHeartbeat({
+      drain.track(upsertProcessHeartbeat({
         stationId,
         processName: WORKER_NAME,
         status: 'OK',
@@ -2382,18 +2386,19 @@ export function startProxyFiscalSenderWorker(opts?: {
           legacyFiscalizationFallbackReads:
             getFiscalizationLegacyFallbackReadCount(),
         },
-      }).catch(() => {}),
+      })).catch(() => {}),
     HEARTBEAT_MS,
   )
 
-  const timer = setInterval(() => tick().catch(() => {}), pollMs)
-  const cnTimer = setInterval(() => creditNoteTick().catch(() => {}), pollMs)
-  tick().catch(() => {})
-  creditNoteTick().catch(() => {})
-  return () => {
+  const timer = setInterval(() => drain.track(tick()).catch(() => {}), pollMs)
+  const cnTimer = setInterval(() => drain.track(creditNoteTick()).catch(() => {}), pollMs)
+  void drain.track(tick()).catch(() => {})
+  void drain.track(creditNoteTick()).catch(() => {})
+  return async () => {
     stopped = true
     clearInterval(timer)
     clearInterval(cnTimer)
     clearInterval(hbTimer)
+    await drain.stop()
   }
 }

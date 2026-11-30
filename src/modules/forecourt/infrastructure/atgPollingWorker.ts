@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import type { AtgPollingWorkerLock } from '@/src/modules/forecourt/infrastructure/atgPollingWorkerLock'
 
 import { upsertProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
@@ -252,7 +253,7 @@ export async function runAtgPollingWorkerLoop(
 
     return { acquired: true }
   } finally {
-    await lock.release().catch(() => {})
+    await lock.release()
   }
 }
 
@@ -264,12 +265,14 @@ export function startAtgPollingWorker(input: {
   pollFuelPriceChanges?: AtgPollingWorkerDeps['pollFuelPriceChanges']
 }) {
   let stopped = false
+  const drain = createWorkerDrain()
 
-  void runAtgPollingWorkerLoop(input.stationId, {
+  const completion = drain.track(runAtgPollingWorkerLoop(input.stationId, {
     isStopped: () => stopped,
     settingsRefreshMs: input.settingsRefreshMs,
-    deps:
-      input.publishSnapshot ||
+    deps: {
+      sleep: drain.sleep,
+      ...(input.publishSnapshot ||
       input.getFuelPricePollingSettings ||
       input.pollFuelPriceChanges
         ? {
@@ -286,8 +289,10 @@ export function startAtgPollingWorker(input: {
               ? { pollFuelPriceChanges: input.pollFuelPriceChanges }
               : {}),
           }
-        : undefined,
-  }).catch((error) => {
+        : {}),
+    },
+  }))
+  void completion.catch((error) => {
     logger.error('[atg-polling-worker]', {
       msg: 'worker loop stopped unexpectedly',
       error: String((error as any)?.message || error),
@@ -295,8 +300,10 @@ export function startAtgPollingWorker(input: {
   })
 
   return {
-    stop: () => {
+    stop: async () => {
       stopped = true
+      await drain.stop()
+      await completion
     },
   }
 }

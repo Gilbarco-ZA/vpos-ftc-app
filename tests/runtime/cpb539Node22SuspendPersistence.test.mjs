@@ -107,3 +107,51 @@ test('suspend includes PostgreSQL leases, suppresses new JPL connections and pro
   assert.match(workers, /await pendingMonitor/)
   assert.match(workers, /in-process runtime worker or monitor stop failed/)
 })
+
+const { createWorkerDrain } = require('../../src/platform/runtime/worker-drain.cjs')
+
+test('worker drain wakes idle sleeps and waits for work spawned during stop', async () => {
+  const drain = createWorkerDrain()
+  let finish
+  const child = new Promise(resolve => { finish = resolve })
+  let completed = false
+  drain.track((async () => {
+    await drain.sleep(60_000)
+    await drain.track(child)
+  })())
+  const stop = drain.stop().then(() => { completed = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(completed, false)
+  finish()
+  await stop
+  assert.equal(completed, true)
+})
+
+test('worker drain rejects an operation failure during stop', async () => {
+  const drain = createWorkerDrain()
+  let reject
+  drain.track(new Promise((_resolve, fail) => { reject = fail }))
+  const stop = drain.stop()
+  reject(new Error('write failed'))
+  await assert.rejects(stop, /worker operation failed/)
+})
+
+test('suspend rechecks queues after database verification', async () => {
+  let failed = 0
+  const result = await awaitQueuesDrained(
+    () => q(0, 0, failed),
+    async () => { failed++; return true },
+    { timeoutMs: 500, requiredStableSamples: 1 },
+  )
+  assert.equal(result.ok, false)
+  assert.match(result.reason, /failures/)
+})
+
+test('idle PostgreSQL shutdown is distinguished from checked-out client or query failures', () => {
+  const core = readFileSync(new URL('../../src/platform/db/postgres/core.ts', import.meta.url), 'utf8')
+  assert.match(core, /checkedOut\.has\(client\)/)
+  assert.match(core, /pool\.on\('acquire'/)
+  assert.match(core, /pool\.on\('release'/)
+  assert.match(core, /recordPostgresSuspendFailure\(\)/)
+  assert.match(core, /commit\.command !== 'COMMIT'/)
+})

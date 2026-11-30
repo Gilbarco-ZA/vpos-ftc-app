@@ -1,4 +1,5 @@
 import { getClient } from '@/src/platform/db/postgres'
+import { recordPostgresSuspendFailure } from '@/src/platform/db/postgres/core'
 
 export type AtgPollingWorkerLock = {
   release: () => Promise<void>
@@ -29,13 +30,17 @@ export async function acquireAtgPollingWorkerLock(
           await client.query('SELECT pg_advisory_unlock(hashtext($1))', [
             lockKey,
           ])
-        } finally {
-          client.release()
+        } catch (error) {
+          recordPostgresSuspendFailure()
+          client.release(true)
+          throw error
         }
+        client.release()
       },
     }
   } catch (error) {
-    client.release()
+    recordPostgresSuspendFailure()
+    client.release(true)
     throw error
   }
 }

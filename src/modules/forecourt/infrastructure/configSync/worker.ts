@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import { upsertProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
 import { getStationId } from '@/src/shared/utils/getStationId'
 
@@ -11,6 +12,7 @@ export function startForecourtConfigSyncWorker(opts?: { pollMs?: number }) {
   const pollMs = Math.max(60_000, opts?.pollMs ?? DEFAULT_POLL_MS)
   const stationId = getStationId()
   let stopped = false
+  const drain = createWorkerDrain()
 
   const loop = async () => {
     while (!stopped) {
@@ -25,7 +27,7 @@ export function startForecourtConfigSyncWorker(opts?: { pollMs?: number }) {
 
         const cfg = await getForecourtSyncConfig(stationId)
         if (!cfg?.enabled) {
-          await new Promise((r) => setTimeout(r, pollMs))
+          await drain.sleep(pollMs)
           continue
         }
 
@@ -57,15 +59,16 @@ export function startForecourtConfigSyncWorker(opts?: { pollMs?: number }) {
         }).catch(() => {})
       }
 
-      await new Promise((r) => setTimeout(r, pollMs))
+      await drain.sleep(pollMs)
     }
   }
 
-  loop()
-
+  const completion = drain.track(loop())
   return {
-    stop: () => {
+    stop: async () => {
       stopped = true
+      await drain.stop()
+      await completion
     },
   }
 }

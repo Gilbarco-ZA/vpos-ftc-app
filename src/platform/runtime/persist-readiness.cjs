@@ -36,7 +36,22 @@ async function awaitQueuesDrained(readQueues, checkDatabase, opts = {}) {
         const dbHealthy = await checkDatabase()
         if (!dbHealthy)
           return { ok: false, status: 'unverified', reason: 'PostgreSQL health check failed' }
-        return { ok: true, status: 'persisted' }
+        // Re-read after the asynchronous probe. A queue or connection failure
+        // can appear while it is running; never acknowledge a stale sample.
+        const finalQueues = readQueues()
+        if (!Array.isArray(finalQueues) || finalQueues.length !== queues.length)
+          return { ok: false, status: 'unverified', reason: 'queue diagnostics unavailable' }
+        for (const queue of finalQueues) {
+          if (!queue || !Number.isSafeInteger(queue.active) ||
+              !Number.isSafeInteger(queue.queued) || !Number.isSafeInteger(queue.failed) ||
+              queue.active < 0 || queue.queued < 0 || queue.failed < 0)
+            return { ok: false, status: 'unverified', reason: 'invalid queue diagnostics' }
+          if (queue.failed > 0)
+            return { ok: false, status: 'unverified', reason: 'persistence queue reported failures' }
+        }
+        if (finalQueues.every(queue => queue.active === 0 && queue.queued === 0))
+          return { ok: true, status: 'persisted' }
+        stable = 0
       }
     } catch {
       return { ok: false, status: 'unverified', reason: 'persistence diagnostics failed' }

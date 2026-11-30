@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 
@@ -67,6 +68,8 @@ export const startPssXmlSyncWorker = (opts: PssXmlSyncWorkerOpts) => {
 
   let lastInChecksum: string | null = null
   let busy = false
+  let stopped = false
+  const drain = createWorkerDrain()
   let hasPersistedBaseline: boolean | null = null
   let hasLoggedMissingInbound = false
 
@@ -106,7 +109,7 @@ export const startPssXmlSyncWorker = (opts: PssXmlSyncWorkerOpts) => {
   }
 
   const tick = async () => {
-    if (busy) return
+    if (stopped || busy) return
     busy = true
     try {
       // 1) Import inbound XML only until a DB baseline has been established.
@@ -169,20 +172,23 @@ export const startPssXmlSyncWorker = (opts: PssXmlSyncWorkerOpts) => {
   }
 
   // Initial tick + interval
-  void tick()
+  void drain.track(tick())
   const timer = setInterval(
     () => {
-      void tick()
+      void drain.track(tick())
     },
     Math.max(500, pollMs),
   )
 
-  const shutdown = () => {
+  const shutdown = async () => {
+    stopped = true
     clearInterval(timer)
+    await drain.stop()
   }
 
-  process.on('SIGINT', shutdown)
-  process.on('SIGTERM', shutdown)
+  const onSignal = () => { void shutdown().catch(error => logger.error('pss-xml.stop', { error })) }
+  process.on('SIGINT', onSignal)
+  process.on('SIGTERM', onSignal)
 
   return { stop: shutdown }
 }

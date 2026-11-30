@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import { query, queryAll, queryOne } from '@/src/platform/db/postgres'
 import { calculateExponentialBackoffSeconds } from '@/src/platform/queue/retry-policy'
 import { advisoryUnlock, tryAdvisoryLock } from '@/src/shared/db/locks'
@@ -146,8 +147,9 @@ export function startReportQueueWorker(opts?: {
 
   let lastHeartbeat = 0
   let stop = false
+  const drain = createWorkerDrain()
 
-  ;(async () => {
+  const completion = drain.track((async () => {
     const gotLock = await tryAdvisoryLock(`worker:${WORKER_NAME}`)
     if (!gotLock) {
       // another instance is running
@@ -169,9 +171,10 @@ export function startReportQueueWorker(opts?: {
           lastHeartbeat = now
         }
 
+        if (stop) break
         const batch = await claimNextBatch(5)
         if (!batch.length) {
-          await new Promise((r) => setTimeout(r, pollMs))
+          await drain.sleep(pollMs)
           continue
         }
 
@@ -223,11 +226,18 @@ export function startReportQueueWorker(opts?: {
     } finally {
       await advisoryUnlock(`worker:${WORKER_NAME}`)
     }
-  })()
+  })())
+  void completion.catch(error => console.error('[reportQueueWorker] loop failed', error))
 
   return {
-    stop: () => {
+    stop: async () => {
       stop = true
+      try {
+        await drain.stop()
+        await completion
+      } finally {
+        started = false
+      }
     },
   }
 }

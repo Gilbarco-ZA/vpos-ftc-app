@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import { queryAll } from '@/src/platform/db/postgres'
 import { upsertProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
 import { getStationId } from '@/src/shared/utils/getStationId'
@@ -85,6 +86,7 @@ export function startOfflineReceiptPrintWorker(opts?: {
   const pollMs = opts?.pollMs ?? DEFAULT_POLL_MS
   const batchSize = Math.max(1, opts?.batchSize ?? 20)
   let stopped = false
+  const drain = createWorkerDrain()
   let tickInFlight = false
 
   async function tick() {
@@ -164,12 +166,13 @@ export function startOfflineReceiptPrintWorker(opts?: {
     }
   }
 
-  const timer = setInterval(() => tick().catch(() => {}), pollMs)
+  const timer = setInterval(() => drain.track(tick()).catch(() => {}), pollMs)
   timer.unref?.()
-  tick().catch(() => {})
+  void drain.track(tick()).catch(() => {})
 
-  return () => {
+  return async () => {
     stopped = true
     clearInterval(timer)
+    await drain.stop()
   }
 }

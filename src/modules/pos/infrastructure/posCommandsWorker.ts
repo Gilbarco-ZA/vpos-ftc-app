@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import type {
   PosCommand,
   PosCommandResult,
@@ -24,7 +25,7 @@ let started = false
 let stopRequested = false
 let loopTimer: NodeJS.Timeout | null = null
 let heartbeatTimer: NodeJS.Timeout | null = null
-let controller: { stop: () => void } | null = null
+let controller: { stop: () => Promise<void> } | null = null
 let loopInFlight = false
 let heartbeatInFlight = false
 
@@ -200,7 +201,7 @@ async function runHeartbeat() {
  */
 export function startPosCommandsWorker(opts?: { pollMs?: number }) {
   // Idempotent: return existing controller if already started
-  if (started && controller) return controller
+  if (controller) return controller
   started = true
   stopRequested = false
 
@@ -209,28 +210,32 @@ export function startPosCommandsWorker(opts?: { pollMs?: number }) {
   // kick immediately. Both loops are process-local single-flight so a slow
   // database acquisition cannot accumulate one Promise per interval tick.
   const idlePoll = new IdlePollPolicy(pollMs)
-  void runWorkerLoop(idlePoll)
-  void runHeartbeat()
+  const drain = createWorkerDrain()
+  void drain.track(runWorkerLoop(idlePoll))
+  void drain.track(runHeartbeat())
 
   loopTimer = setInterval(() => {
-    void runWorkerLoop(idlePoll)
+    void drain.track(runWorkerLoop(idlePoll))
   }, pollMs)
 
   heartbeatTimer = setInterval(() => {
-    void runHeartbeat()
+    void drain.track(runHeartbeat())
   }, HEARTBEAT_MS)
 
   controller = {
-    stop: () => {
+    stop: async () => {
       stopRequested = true
       started = false
       if (loopTimer) clearInterval(loopTimer)
       if (heartbeatTimer) clearInterval(heartbeatTimer)
       loopTimer = null
       heartbeatTimer = null
-      controller = null
-      // Do not clear in-flight flags here: an async iteration may still be
-      // unwinding. A replacement worker waits for that iteration to finish.
+      // Wait for the claimed batch and heartbeat, including advisory unlock.
+      try {
+        await drain.stop()
+      } finally {
+        controller = null
+      }
     },
   }
   return controller
