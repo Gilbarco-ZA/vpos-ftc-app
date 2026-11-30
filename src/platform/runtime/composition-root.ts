@@ -205,15 +205,16 @@ export function startLocalServerRuntime(stationId: string) {
 
   return {
     stop: async () => {
+      const results = await Promise.allSettled(
+        stopFns.slice().reverse().map(async (stop) => { await stop() }),
+      )
       let stopFailures = 0
-      for (const stop of stopFns.reverse()) {
-        try {
-          await stop()
-        } catch (error) {
+      for (const result of results) {
+        if (result.status === 'rejected') {
           stopFailures += 1
           logger.error('[lifecycle]', {
             msg: 'runtime worker stop failed',
-            error: error instanceof Error ? error.message : String(error),
+            error: result.reason instanceof Error ? result.reason.message : String(result.reason),
           })
         }
       }

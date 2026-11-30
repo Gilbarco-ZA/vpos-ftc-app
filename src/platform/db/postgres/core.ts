@@ -10,6 +10,7 @@ import { serializeError } from '@/src/shared/utils/serializeError'
 type PostgresPoolGlobals = typeof globalThis & {
   __vposPostgresPool?: Pool
   __vposPostgresPoolCreatedAt?: number
+  __vposPostgresSuspendErrors?: number
 }
 
 export type PostgresPoolDiagnostics = {
@@ -71,6 +72,20 @@ export const getPool = (): Pool => {
     globals.__vposPostgresPool = pool
     globals.__vposPostgresPoolCreatedAt = Date.now()
 
+    // pg emits errors on checked-out clients as well as on the idle pool.
+    // Observe client errors without converting failed queries into success.
+    pool.on('connect', (client) => {
+      client.on('error', (err: Error) => {
+        if (globalThis.__vposLifecycleSuspending) {
+          globals.__vposPostgresSuspendErrors =
+            (globals.__vposPostgresSuspendErrors ?? 0) + 1
+        }
+        logger.warn('[postgres] client connection error', {
+          error: serializeError(err),
+        })
+      })
+    })
+
     pool.on('error', (err: any) => {
       logger.error('[postgres]', {
         msg: 'Unexpected error on idle client',
@@ -110,6 +125,18 @@ export const getPostgresPoolDiagnostics = (): PostgresPoolDiagnostics => {
     createdAt: globals.__vposPostgresPoolCreatedAt
       ? new Date(globals.__vposPostgresPoolCreatedAt).toISOString()
       : null,
+  }
+}
+
+// Outstanding leases and connection waiters are additional persistence work.
+// A connection error during suspension blocks acknowledgement even if a
+// later diagnostic query can reconnect.
+export const getPostgresSuspendDiagnostics = () => {
+  const pool = getPostgresPoolDiagnostics()
+  return {
+    active: Math.max(0, pool.totalCount - pool.idleCount),
+    queued: pool.waitingCount,
+    failed: poolGlobals().__vposPostgresSuspendErrors ?? 0,
   }
 }
 
@@ -158,6 +185,7 @@ async function executeQuery<T extends QueryResultRow>(
       result = await runner(activePool, text, params)
     } catch (err) {
       if (
+        !globalThis.__vposLifecycleSuspending &&
         isReadOnlyQuery(text) &&
         isRecoverablePostgresTransportError(err)
       ) {
@@ -249,16 +277,24 @@ export const withTransaction = async <T>(
   const activePool = getPool()
   const client = await activePool.connect()
 
+  let discardClient = false
   try {
     await client.query('BEGIN')
     const result = await callback(client)
     await client.query('COMMIT')
     return result
   } catch (error) {
-    await client.query('ROLLBACK')
+    try {
+      await client.query('ROLLBACK')
+    } catch (rollbackError) {
+      discardClient = true
+      logger.warn('[postgres] transaction rollback failed', {
+        error: serializeError(rollbackError),
+      })
+    }
     throw error
   } finally {
-    client.release()
+    client.release(discardClient)
   }
 }
 

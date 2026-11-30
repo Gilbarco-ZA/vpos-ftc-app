@@ -24,12 +24,13 @@ import { publishLatestTanzaniaTankInventories } from '@/src/modules/tanzania-fis
 import { startOfflineReceiptPrintWorker } from '@/src/modules/transactions/infrastructure/fiscalization/offlineReceiptPrintWorker'
 import { startTransactionQueueWorker } from '@/src/modules/transactions/infrastructure/fiscalization/transactionQueueWorker'
 
-type StopHandle = { stop: () => void } | (() => void) | null | undefined
+type StopFn = () => void | Promise<void>
+type StopHandle = { stop: StopFn } | StopFn | null | undefined
 
-function toStopFn(h: StopHandle): () => void {
+function toStopFn(h: StopHandle): StopFn {
   if (!h) return () => {}
   if (typeof h === 'function') return h
-  if (typeof (h as any).stop === 'function') return () => (h as any).stop()
+  if (typeof h.stop === 'function') return () => h.stop()
   return () => {}
 }
 
@@ -59,7 +60,7 @@ export function startInProcessRuntime(
   startArchiveBusListener()
 
   let stopped = false
-  const stopFns = new Map<string, () => void>()
+  const stopFns = new Map<string, StopFn>()
   const restartCounts = new Map<string, number>()
   const nextAllowedRestartAt = new Map<string, number>()
   const workerStartedAt = new Map<string, number>()
@@ -158,13 +159,11 @@ export function startInProcessRuntime(
     }
   }
 
-  function stopOne(name: string) {
+  async function stopOne(name: string) {
     const fn = stopFns.get(name)
-    try {
-      fn?.()
-    } catch {}
     stopFns.delete(name)
     workerStartedAt.delete(name)
+    await fn?.()
   }
 
   for (const s of specs) startOne(s)
@@ -178,6 +177,7 @@ export function startInProcessRuntime(
         getProcessHeartbeat(stationId, spec.name),
         `inProcessRuntime.heartbeat.${spec.name}`,
       )
+      if (stopped) return
       if (!hb) continue
 
       const startedAt = workerStartedAt.get(spec.name) ?? now
@@ -195,7 +195,8 @@ export function startInProcessRuntime(
       const allowAt = nextAllowedRestartAt.get(spec.name) ?? 0
       if (now < allowAt) continue
 
-      stopOne(spec.name)
+      await stopOne(spec.name)
+      if (stopped) return
 
       const count = (restartCounts.get(spec.name) ?? 0) + 1
       restartCounts.set(spec.name, count)
@@ -215,19 +216,34 @@ export function startInProcessRuntime(
         `inProcessRuntime.staleRestart.${spec.name}`,
       )
 
+      if (stopped) return
       startOne(spec)
     }
   }
 
+  let monitorInFlight: Promise<void | null> | null = null
   const monitorTimer = setInterval(() => {
-    safeAsync(monitorTick(), 'inProcessRuntime.monitorTick')
+    if (stopped || monitorInFlight) return
+    const pending = safeAsync(monitorTick(), 'inProcessRuntime.monitorTick')
+    monitorInFlight = pending
+    void pending.then(() => {
+      if (monitorInFlight === pending) monitorInFlight = null
+    })
   }, monitorMs)
 
   return {
-    stop: () => {
+    stop: async () => {
       stopped = true
       clearInterval(monitorTimer)
-      for (const name of Array.from(stopFns.keys())) stopOne(name)
+      const pendingMonitor = monitorInFlight
+      const results = await Promise.allSettled(
+        Array.from(stopFns.keys(), (name) => stopOne(name)),
+      )
+      const monitorResult = await pendingMonitor
+      if (results.some((result) => result.status === 'rejected') ||
+          (pendingMonitor && monitorResult === null)) {
+        throw new Error('in-process runtime worker or monitor stop failed')
+      }
     },
   }
 }

@@ -1855,11 +1855,16 @@ const detachClient = async (client?: JplClient): Promise<boolean> => {
  * This is awaited by FTC's regular stop and suspend paths; signal handlers
  * share the same promise rather than racing a second disconnect.
  */
+export const beginJplSuspension = () => {
+  globalThis.__jplTcpShuttingDown = true
+  clearReconnectTimer()
+  clearConnectionMonitors()
+}
+
 export const shutdownJplTcpAdapter = (): Promise<void> => {
   if (globalThis.__jplTcpShutdownPromise) return globalThis.__jplTcpShutdownPromise
 
-  globalThis.__jplTcpShuttingDown = true
-  clearReconnectTimer()
+  beginJplSuspension()
 
   const shutdown = (async () => {
     try {
@@ -2960,6 +2965,7 @@ export const startJplTcpAdapter = async () => {
 
   const teardown = globalThis.__jplTcpTeardownPromise
   if (teardown) await teardown
+  if (globalThis.__jplTcpShuttingDown) return
   if (globalThis.__jplTcpAdapterStarted && globalThis.__jplTcpClient) return
   if (globalThis.__jplTcpStartPromise) {
     await globalThis.__jplTcpStartPromise

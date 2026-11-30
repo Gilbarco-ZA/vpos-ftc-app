@@ -46,7 +46,8 @@ import {
   startForecourtRuntimeConfigWatcher,
 } from '@/src/modules/forecourt/application/forecourtRuntime'
 import { getJplEventProcessingQueueDiagnostics } from '@/src/modules/forecourt/infrastructure/jpl/events'
-import { shutdownJplTcpAdapter } from '@/src/modules/forecourt/infrastructure/jpl/lifecycle'
+import { beginJplSuspension, shutdownJplTcpAdapter } from '@/src/modules/forecourt/infrastructure/jpl/lifecycle'
+import { getPostgresSuspendDiagnostics } from '@/src/platform/db/postgres/core'
 import { getJplPersistenceQueueDiagnostics } from '@/src/modules/forecourt/infrastructure/jpl/persistence'
 import { getForecourtMaterializationQueueDiagnostics } from '@/src/modules/forecourt/infrastructure/persistence'
 
@@ -59,7 +60,7 @@ const { awaitQueuesDrained } = require('./src/platform/runtime/persist-readiness
   awaitQueuesDrained: (
     readQueues: () => Array<{ active: number; queued: number; failed: number }>,
     checkDatabase: () => Promise<boolean>,
-    opts: { timeoutMs: number },
+    opts: { timeoutMs: number; pollMs?: number },
   ) => Promise<{ ok: boolean; status: string; reason?: string }>
 }
 
@@ -231,6 +232,7 @@ async function main() {
 
   const stopRuntimeOnce = () => {
     if (!runtimeStop) {
+      beginJplSuspension()
       runtimeStop = (async () => {
         try {
           await (runtime?.stop() ?? Promise.resolve())
@@ -246,6 +248,7 @@ async function main() {
 
   const acknowledgeSuspend = async () => {
     if (!runtime || getStartupStatus().phase !== 'ready') {
+      logger.warn('[lifecycle] persistence requested before runtime ready')
       return { ok: false, status: 'unverified', reason: 'runtime not ready' }
     }
     // Reject new HTTP application work and WS commands before stopping workers.
@@ -260,11 +263,22 @@ async function main() {
         getJplPersistenceQueueDiagnostics(),
         getJplEventProcessingQueueDiagnostics(),
         getForecourtMaterializationQueueDiagnostics(),
+        getPostgresSuspendDiagnostics(),
         { active: activeHttpRequests, queued: 0, failed: 0 },
       ]
-      return await awaitQueuesDrained(readQueues, checkPostgresHealth, {
+      const result = await awaitQueuesDrained(readQueues, checkPostgresHealth, {
         timeoutMs: 10000,
+        pollMs: 100,
       })
+      if (!result.ok) {
+        logger.error('[lifecycle] persistence acknowledgement rejected', {
+          reason: result.reason,
+          queues: readQueues(),
+        })
+      } else {
+        logger.info('[lifecycle] persistence acknowledged')
+      }
+      return result
     } catch (error) {
       logger.error('[lifecycle] persistence acknowledgement failed', {
         error: serializeError(error),
