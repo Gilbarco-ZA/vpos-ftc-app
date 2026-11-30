@@ -21,7 +21,6 @@ const WORKER_NAME = 'posCommandsWorker'
 const DEFAULT_POLL_MS = 500
 const HEARTBEAT_MS = 5_000
 
-let started = false
 let stopRequested = false
 let loopTimer: NodeJS.Timeout | null = null
 let heartbeatTimer: NodeJS.Timeout | null = null
@@ -202,7 +201,6 @@ async function runHeartbeat() {
 export function startPosCommandsWorker(opts?: { pollMs?: number }) {
   // Idempotent: return existing controller if already started
   if (controller) return controller
-  started = true
   stopRequested = false
 
   const pollMs = Math.max(200, opts?.pollMs ?? DEFAULT_POLL_MS)
@@ -225,7 +223,6 @@ export function startPosCommandsWorker(opts?: { pollMs?: number }) {
   controller = {
     stop: async () => {
       stopRequested = true
-      started = false
       if (loopTimer) clearInterval(loopTimer)
       if (heartbeatTimer) clearInterval(heartbeatTimer)
       loopTimer = null

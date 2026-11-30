@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import {
   getJplAdapterState,
   getJplBufferHealth,
@@ -33,8 +34,16 @@ export function getDomsDebugEvents(limit?: number) {
   return listForecourtLiveEventsImpl(toPositiveInt(limit, 100, 1000))
 }
 
-export function startForecourtRuntimeConfigWatcher(stationId: string) {
-  const stop = subscribeForecourtRuntimeConfigImpl(() => {})
-  void loadForecourtRuntimeConfigFromDbImpl(stationId).catch(() => {})
-  return stop
+export function startForecourtRuntimeConfigWatcher(
+  stationId: string,
+): () => Promise<void> {
+  // Preserve the application facade's existing subscription and one-shot
+  // reload contract. Do not introduce a new periodic database poll.
+  const unsubscribe = subscribeForecourtRuntimeConfigImpl(() => {})
+  const drain = createWorkerDrain()
+  void drain.track(loadForecourtRuntimeConfigFromDbImpl(stationId)).catch(() => {})
+  return async () => {
+    unsubscribe()
+    await drain.stop()
+  }
 }

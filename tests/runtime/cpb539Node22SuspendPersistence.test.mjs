@@ -166,3 +166,13 @@ test('tracked bus work remains visible to the final persistence queue check', as
   await stop
   assert.deepEqual(drain.diagnostics(), { active: 0, queued: 0, failed: 0 })
 })
+
+test('server-facing configuration watcher returns a real asynchronous drain handle', () => {
+  const facade = readFileSync(new URL('../../src/modules/forecourt/application/forecourtRuntime.ts', import.meta.url), 'utf8')
+  const server = readFileSync(new URL('../../server.ts', import.meta.url), 'utf8')
+  assert.match(facade, /startForecourtRuntimeConfigWatcher\([\s\S]*?\): \(\) => Promise<void>/)
+  assert.match(facade, /drain\.track\(loadForecourtRuntimeConfigFromDbImpl\(stationId\)\)/)
+  assert.match(facade, /return async \(\) => \{\s*unsubscribe\(\)\s*await drain\.stop\(\)/)
+  assert.match(server, /watcher\?\.\(\)/)
+  assert.doesNotMatch(facade, /setInterval/)
+})
