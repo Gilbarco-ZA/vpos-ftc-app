@@ -28,7 +28,10 @@ export async function tryAdvisoryLock(key: string): Promise<boolean> {
   const heldLocks = getHeldLocks()
   if (heldLocks.has(key)) return false
 
-  const client = await getPool().connect()
+  const client = await getPool().connect().catch(error => {
+    recordPostgresSuspendFailure()
+    throw error
+  })
   try {
     const result = await client.query<{ locked: boolean }>(
       'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',

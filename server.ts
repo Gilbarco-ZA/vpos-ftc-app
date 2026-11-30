@@ -1,3 +1,4 @@
+import { drainRuntimeBusListeners, getRuntimeBusSuspendDiagnostics } from '@/src/modules/runtime/infrastructure/busListeners'
 /*
  * Single-process runtime entrypoint.
  *
@@ -224,7 +225,7 @@ async function main() {
 
   const lifecycleToken = prepareLifecycleToken()
   let runtime: ReturnType<typeof startLocalServerRuntime> | null = null
-  let stopForecourtConfigWatcher: (() => void) | null = null
+  let stopForecourtConfigWatcher: (() => Promise<void>) | null = null
   let runtimeStop: Promise<void> | null = null
   let activeHttpRequests = 0
   let suspending = false
@@ -234,12 +235,23 @@ async function main() {
     if (!runtimeStop) {
       beginJplSuspension()
       runtimeStop = (async () => {
+        const watcher = stopForecourtConfigWatcher
+        stopForecourtConfigWatcher = null
         try {
-          await (runtime?.stop() ?? Promise.resolve())
+          const results = await Promise.allSettled([
+            runtime?.stop(),
+            watcher?.(),
+          ])
+          if (results.some(result => result.status === 'rejected'))
+            throw new Error('runtime or configuration watcher stop failed')
         } finally {
-          // Never acknowledge suspend or finish a normal stop with an owned
-          // JPL lease while its physical socket has not been closed.
-          await shutdownJplTcpAdapter()
+          // Keep JPL ownership until physical closure, then drain messages
+          // emitted by the stopping workers and JPL teardown.
+          try {
+            await shutdownJplTcpAdapter()
+          } finally {
+            await drainRuntimeBusListeners()
+          }
         }
       })()
     }
@@ -256,14 +268,13 @@ async function main() {
     ;(globalThis as typeof globalThis & { __vposLifecycleSuspending?: boolean })
       .__vposLifecycleSuspending = true
     try {
-      stopForecourtConfigWatcher?.()
-      stopForecourtConfigWatcher = null
       await withinDeadline(stopRuntimeOnce(), 9000)
       const readQueues = () => [
         getJplPersistenceQueueDiagnostics(),
         getJplEventProcessingQueueDiagnostics(),
         getForecourtMaterializationQueueDiagnostics(),
         getPostgresSuspendDiagnostics(),
+        getRuntimeBusSuspendDiagnostics(),
         { active: activeHttpRequests, queued: 0, failed: 0 },
       ]
       const result = await awaitQueuesDrained(readQueues, checkPostgresHealth, {
@@ -273,7 +284,10 @@ async function main() {
       if (!result.ok) {
         logger.error('[lifecycle] persistence acknowledgement rejected', {
           reason: result.reason,
-          queues: readQueues(),
+          queues: Object.fromEntries([
+            'jplPersistence', 'jplEvents', 'forecourtMaterialization',
+            'postgres', 'runtimeBus', 'http',
+          ].map((name, index) => [name, readQueues()[index]])),
         })
       } else {
         logger.info('[lifecycle] persistence acknowledged')
@@ -469,7 +483,6 @@ async function main() {
       logger.error('[server] shutdown worker-stop failure', { error: serializeError(error) })
     }).finally(() => {
       try {
-        stopForecourtConfigWatcher?.()
         releaseProcessLock?.()
       } catch {}
       server.close(() => process.exit(0))

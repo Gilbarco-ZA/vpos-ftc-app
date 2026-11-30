@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import { query } from '@/src/platform/db/postgres'
 import { getRuntimeBus } from '@/src/shared/runtime/bus'
 import { getStationId } from '@/src/shared/utils/getStationId'
@@ -10,7 +11,7 @@ import {
   isRuntimeArchiveMessageAllowed,
 } from '@/src/modules/archive/domain/runtimeArchivePolicy'
 import { archiveEvent } from '@/src/modules/archive/infrastructure/archiveEventsRepo'
-import { startArchiveRetentionWorker } from '@/src/modules/archive/infrastructure/archiveRetention'
+import { startArchiveRetentionWorker, stopArchiveRetentionWorker } from '@/src/modules/archive/infrastructure/archiveRetention'
 import { recordPendingAttendantAuthRequest } from '@/src/modules/pos/application/legacy/attendantAuth'
 
 import {
@@ -21,6 +22,16 @@ import {
 let posStarted = false
 let fiscalStarted = false
 let archiveStarted = false
+const busDrain = createWorkerDrain()
+
+// Keep subscriptions active while existing work may publish child messages.
+// The process is terminated after the final persistence acknowledgement.
+export async function drainRuntimeBusListeners() {
+  await stopArchiveRetentionWorker()
+  await busDrain.stop()
+}
+
+export const getRuntimeBusSuspendDiagnostics = busDrain.diagnostics
 
 type AnyBusMsg = {
   type?: string
@@ -63,7 +74,7 @@ export function startPosBusListener() {
 
   const bus = getRuntimeBus()
   bus.subscribe<AnyBusMsg>('pos', (msg) => {
-    void (async () => {
+    void busDrain.track((async () => {
       if (!msg || typeof msg !== 'object') return
 
       if (msg.type === 'attendantAuthRequest') {
@@ -96,7 +107,7 @@ export function startPosBusListener() {
           at: msg.at ?? Date.now(),
         })
       }
-    })().catch((e) => logger.error('[posBusListener]', { error: e }))
+    })()).catch((e) => logger.error('[posBusListener]', { error: e }))
   })
 }
 
@@ -106,7 +117,7 @@ export function startFiscalBusListener() {
 
   const bus = getRuntimeBus()
   bus.subscribe<AnyBusMsg>('fiscal', (msg) => {
-    void (async () => {
+    void busDrain.track((async () => {
       if (!msg || typeof msg !== 'object') return
 
       if (msg.type === 'fiscalAuthRequest') {
@@ -129,7 +140,7 @@ export function startFiscalBusListener() {
           at: Number(msg.at ?? Date.now()),
         })
       }
-    })().catch((e) => logger.error('[fiscalBusListener]', { error: e }))
+    })()).catch((e) => logger.error('[fiscalBusListener]', { error: e }))
   })
 }
 
@@ -155,7 +166,8 @@ export function startArchiveBusListener() {
   }
 
   const bus = getRuntimeBus()
-  bus.subscribe('*', async (msg: AnyBusMsg) => {
+  bus.subscribe('*', (msg: AnyBusMsg) => {
+    void busDrain.track((async () => {
     try {
       const stationId = String(msg?.stationId ?? getStationId())
       const topic = String(msg?.topic ?? msg?.type ?? 'unknown')
@@ -173,7 +185,9 @@ export function startArchiveBusListener() {
         requestId,
       })
     } catch {
-      // best effort only
+      // best effort only; database operation failures during suspend are
+      // independently retained by the PostgreSQL diagnostic.
     }
+    })())
   })
 }

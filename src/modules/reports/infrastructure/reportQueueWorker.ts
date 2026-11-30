@@ -1,3 +1,4 @@
+import { logger } from '@/src/shared/utils/logger'
 import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import { query, queryAll, queryOne } from '@/src/platform/db/postgres'
 import { calculateExponentialBackoffSeconds } from '@/src/platform/queue/retry-policy'
@@ -227,7 +228,7 @@ export function startReportQueueWorker(opts?: {
       await advisoryUnlock(`worker:${WORKER_NAME}`)
     }
   })())
-  void completion.catch(error => console.error('[reportQueueWorker] loop failed', error))
+  void completion.catch(error => logger.error('[reportQueueWorker] loop failed', { error }))
 
   return {
     stop: async () => {

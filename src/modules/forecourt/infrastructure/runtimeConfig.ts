@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import { resolveEnvValueFromSources } from '@/src/platform/config/env-db'
 import {
   getPreferredNetworkHost,
@@ -101,7 +102,7 @@ declare global {
     | Set<(cfg: ForecourtRuntimeConfig) => void>
     | undefined
   var __forecourtRuntimeConfigWatchers:
-    | Map<string, ReturnType<typeof setInterval>>
+    | Map<string, () => Promise<void>>
     | undefined
 }
 
@@ -564,26 +565,32 @@ export const startForecourtRuntimeConfigWatcher = (
   }
 
   const existing = globalThis.__forecourtRuntimeConfigWatchers.get(stationId)
-  if (existing) {
-    return () => {
-      clearInterval(existing)
+  if (existing) return existing
+
+  const drain = createWorkerDrain()
+  let stopped = false
+  let running = false
+  const timer = setInterval(() => {
+    if (stopped || running) return
+    running = true
+    void drain.track(loadForecourtRuntimeConfigFromDb(stationId))
+      .catch((err) => {
+        logger.error('[forecourt-config]', {
+          msg: 'watcher reload failed',
+          error: err,
+        })
+      }).finally(() => { running = false })
+  }, pollMs)
+
+  const stop = async () => {
+    stopped = true
+    clearInterval(timer)
+    try {
+      await drain.stop()
+    } finally {
       globalThis.__forecourtRuntimeConfigWatchers?.delete(stationId)
     }
   }
-
-  const timer = setInterval(() => {
-    void loadForecourtRuntimeConfigFromDb(stationId).catch((err) => {
-      logger.error('[forecourt-config]', {
-        msg: 'watcher reload failed',
-        error: err,
-      })
-    })
-  }, pollMs)
-
-  globalThis.__forecourtRuntimeConfigWatchers.set(stationId, timer)
-
-  return () => {
-    clearInterval(timer)
-    globalThis.__forecourtRuntimeConfigWatchers?.delete(stationId)
-  }
+  globalThis.__forecourtRuntimeConfigWatchers.set(stationId, stop)
+  return stop
 }

@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import type { RuntimeArchivePolicy } from '@/src/modules/archive/domain/runtimeArchivePolicy'
 
 import { txQuery, withTransaction } from '@/src/platform/db/postgres'
@@ -88,6 +89,15 @@ export async function pruneArchiveEvents(opts: {
 
 let retentionStarted = false
 let retentionTimer: NodeJS.Timeout | null = null
+let retentionDrain: ReturnType<typeof createWorkerDrain> | null = null
+
+export async function stopArchiveRetentionWorker() {
+  if (retentionTimer) clearInterval(retentionTimer)
+  retentionTimer = null
+  await retentionDrain?.stop()
+  retentionDrain = null
+  retentionStarted = false
+}
 
 export function startArchiveRetentionWorker(policy: RuntimeArchivePolicy) {
   if (retentionStarted) return
@@ -100,7 +110,12 @@ export function startArchiveRetentionWorker(policy: RuntimeArchivePolicy) {
     return
   }
 
+  const drain = createWorkerDrain()
+  retentionDrain = drain
+  let running = false
   const run = async () => {
+    if (running) return
+    running = true
     const startedAt = Date.now()
     try {
       const result = await pruneArchiveEvents({
@@ -122,10 +137,12 @@ export function startArchiveRetentionWorker(policy: RuntimeArchivePolicy) {
         error,
         durationMs: Date.now() - startedAt,
       })
+    } finally {
+      running = false
     }
   }
 
-  void run()
-  retentionTimer = setInterval(() => void run(), policy.cleanupIntervalMs)
+  void drain.track(run())
+  retentionTimer = setInterval(() => void drain.track(run()), policy.cleanupIntervalMs)
   retentionTimer.unref?.()
 }

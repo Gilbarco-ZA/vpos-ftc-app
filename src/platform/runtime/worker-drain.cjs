@@ -45,7 +45,8 @@ function createWorkerDrain() {
     if (failures > 0) throw new Error('worker operation failed during drain')
   }
 
-  return { track, sleep, stop }
+  const diagnostics = () => ({ active: pending.size, queued: 0, failed: failures })
+  return { track, sleep, stop, diagnostics }
 }
 
 module.exports = { createWorkerDrain }

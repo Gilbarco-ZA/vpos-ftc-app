@@ -155,3 +155,14 @@ test('idle PostgreSQL shutdown is distinguished from checked-out client or query
   assert.match(core, /recordPostgresSuspendFailure\(\)/)
   assert.match(core, /commit\.command !== 'COMMIT'/)
 })
+
+test('tracked bus work remains visible to the final persistence queue check', async () => {
+  const drain = createWorkerDrain()
+  let finish
+  drain.track(new Promise(resolve => { finish = resolve }))
+  assert.deepEqual(drain.diagnostics(), { active: 1, queued: 0, failed: 0 })
+  const stop = drain.stop()
+  finish()
+  await stop
+  assert.deepEqual(drain.diagnostics(), { active: 0, queued: 0, failed: 0 })
+})

@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import { startStationStorageRetentionWorker } from '@/src/platform/retention/stationStorageRetention'
 import { getRuntimeUptimeSeconds } from '@/src/platform/runtime/nodeProcess'
 import { getSystemConfiguration } from '@/src/shared/config/loader'
@@ -18,24 +19,43 @@ const DEFAULT_POLL_MS = 5_000
 const HEARTBEAT_MS = 5_000
 
 let controller: AbortController | null = null
-let retentionHandle: { stop: () => void } | null = null
+let retentionHandle: { stop: () => void | Promise<void> } | null = null
+let workerDrain: ReturnType<typeof createWorkerDrain> | null = null
+let stopPromise: Promise<void> | null = null
 
-function stopSupervisorMonitorWorker() {
+function stopSupervisorMonitorWorker(): Promise<void> {
+  if (stopPromise) return stopPromise
   controller?.abort()
-  retentionHandle?.stop()
-  retentionHandle = null
+  const currentDrain = workerDrain
+  const currentRetention = retentionHandle
+  stopPromise = (async () => {
+    const results = await Promise.allSettled([
+      currentDrain?.stop(),
+      currentRetention?.stop(),
+    ])
+    if (results.some(result => result.status === 'rejected'))
+      throw new Error('supervisor or retention worker stop failed')
+  })().finally(() => {
+    retentionHandle = null
+    workerDrain = null
+    controller = null
+    stopPromise = null
+  })
+  return stopPromise
 }
 
 export function startSupervisorMonitorWorker(
   stationId: string,
   opts?: { pollMs?: number },
 ) {
-  if (controller && !controller.signal.aborted) {
+  if (controller) {
     return { stop: stopSupervisorMonitorWorker }
   }
 
   controller = new AbortController()
   const signal = controller.signal
+  const drain = createWorkerDrain()
+  workerDrain = drain
   const pollMs = Math.max(250, Number(opts?.pollMs ?? DEFAULT_POLL_MS))
 
   startPosBusListener()
@@ -45,7 +65,7 @@ export function startSupervisorMonitorWorker(
 
   const supervisor = new SupervisorRuntime(stationId)
 
-  void (async () => {
+  void drain.track((async () => {
     let lastHeartbeat = 0
 
     while (!signal.aborted) {
@@ -66,6 +86,7 @@ export function startSupervisorMonitorWorker(
         )
       }
 
+      if (signal.aborted) break
       try {
         const cfg = await getSystemConfiguration(stationId).catch(
           () => null as any,
@@ -81,11 +102,13 @@ export function startSupervisorMonitorWorker(
         )
         const processes = status.processes ?? {}
 
+        if (signal.aborted) break
         await safeAsync(
           drainFiscalInbox({ limitPerBatch: 50, maxLoops: 3 }),
           'supervisorMonitor.drainFiscalInbox',
         )
 
+        if (signal.aborted) break
         await safeAsync(
           runFiscalAuthTimeoutSweep({
             stationId,
@@ -110,9 +133,9 @@ export function startSupervisorMonitorWorker(
         )
       }
 
-      await new Promise((r) => setTimeout(r, pollMs))
+      await drain.sleep(pollMs)
     }
-  })()
+  })())
 
   return { stop: stopSupervisorMonitorWorker }
 }

@@ -1,3 +1,4 @@
+import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import { query } from '@/src/platform/db/postgres'
 import { logger } from '@/src/shared/utils/logger'
 
@@ -79,25 +80,35 @@ export async function runStationStorageRetention(
 
 let started = false
 let timer: NodeJS.Timeout | null = null
-let stopHandle: { stop: () => void } | null = null
+let stopHandle: { stop: () => Promise<void> } | null = null
 
 export function startStationStorageRetentionWorker(stationId: string) {
   if (started && stopHandle) return stopHandle
   started = true
   let lastRunAt = 0
+  let stopped = false
+  let running = false
+  const drain = createWorkerDrain()
 
-  const stop = () => {
+  const stop = async () => {
+    stopped = true
     if (timer) clearInterval(timer)
     timer = null
-    started = false
-    stopHandle = null
+    try {
+      await drain.stop()
+    } finally {
+      started = false
+      stopHandle = null
+    }
   }
   stopHandle = { stop }
 
   const tick = async () => {
+    if (stopped || running) return
+    running = true
     try {
       const policy = await getStationStorageRetentionPolicy(stationId)
-      if (!policy.enabled) return
+      if (stopped || !policy.enabled) return
       const now = Date.now()
       if (lastRunAt && now - lastRunAt < policy.cleanupIntervalMs) return
       lastRunAt = now
@@ -115,11 +126,13 @@ export function startStationStorageRetentionWorker(stationId: string) {
         stationId,
         error,
       })
+    } finally {
+      running = false
     }
   }
 
-  void tick()
-  timer = setInterval(() => void tick(), POLICY_REFRESH_MS)
+  void drain.track(tick())
+  timer = setInterval(() => void drain.track(tick()), POLICY_REFRESH_MS)
   timer.unref?.()
   return stopHandle
 }
