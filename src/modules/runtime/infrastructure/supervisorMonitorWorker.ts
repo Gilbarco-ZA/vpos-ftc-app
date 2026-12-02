@@ -92,15 +92,9 @@ export function startSupervisorMonitorWorker(
           () => null as any,
         )
         const supervisorCfg = cfg?.supervisor ?? {}
-        const processConfig: Record<string, any> = cfg?.processes?.process ?? {}
-
-        const status = await supervisor.getStatus().catch(
-          () =>
-            ({
-              processes: {},
-            }) as any,
-        )
-        const processes = status.processes ?? {}
+        // Keep the API heartbeat side effect, without loading a discarded
+        // supervisor status (configuration, KV, heartbeat and inbox reads).
+        await supervisor.refreshApiHeartbeat()
 
         if (signal.aborted) break
         await safeAsync(
@@ -118,8 +112,6 @@ export function startSupervisorMonitorWorker(
           'supervisorMonitor.fiscalAuthTimeoutSweep',
         )
 
-        void processConfig
-        void processes
       } catch (e: any) {
         await safeAsync(
           upsertProcessHeartbeat({

@@ -131,10 +131,9 @@ export class SupervisorRuntime {
     return ['api']
   }
 
-  async getStatus(): Promise<SupervisorStatus> {
-    const now = Date.now()
-
-    safeAsync(
+  // The monitor needs the API heartbeat, not a full status calculation.
+  async refreshApiHeartbeat(): Promise<void> {
+    await safeAsync(
       this.deps.upsertProcessHeartbeat({
         stationId: this.stationId,
         processName: 'api',
@@ -148,6 +147,11 @@ export class SupervisorRuntime {
       }),
       'supervisor.apiHeartbeat',
     )
+  }
+
+  async getStatus(): Promise<SupervisorStatus> {
+    const now = Date.now()
+    void this.refreshApiHeartbeat()
     const overrides = await this.getProcessOverrides()
     const runtimeState = await this.deps.getRuntimeState(this.stationId)
     const lastError = await this.deps.kvGet<any>(

@@ -1,6 +1,6 @@
 import { shouldRunInternalFiscalizationWorkers } from '@/src/platform/config/app-config'
 import { getPostgresPoolDiagnostics } from '@/src/platform/db/postgres'
-import { getProcessHeartbeat, invalidateProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
+import { getAllProcessHeartbeats, getProcessHeartbeat, invalidateProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
 import { forecourtConfigSyncPollMs, heartbeatCheckpointMs, tanzaniaDailyTotalsPollMs, workerHeartbeatStaleMs } from '@/src/shared/runtime/heartbeat-timing'
 import { assessWorkerHeartbeat, HeartbeatRestartConfirmation, isHeartbeatDatabasePressured } from '@/src/shared/runtime/heartbeat-watchdog'
 import { kvSet } from '@/src/shared/storage/stationKv'
@@ -172,22 +172,23 @@ export function startInProcessRuntime(
 
   async function monitorTick() {
     if (stopped) return
+    // One station-scoped read in the healthy path. An empty result is not
+    // a database failure; a failed batch must interrupt all confirmations.
+    const rows = await safeAsync(
+      getAllProcessHeartbeats(stationId), 'inProcessRuntime.heartbeats',
+    )
+    if (stopped) return
+    if (!rows) {
+      for (const spec of specs) restartConfirmation.clear(spec.name)
+      return
+    }
+    const byName = new Map(rows.map(row => [row.processName, row]))
     for (const spec of specs) {
-      // Preserve the distinction between an absent row and a failed read.
-      const result = await safeAsync(
-        getProcessHeartbeat(stationId, spec.name).then(hb => ({ hb })),
-        `inProcessRuntime.heartbeat.${spec.name}`,
-      )
-      if (stopped) return
-      if (!result) {
-        restartConfirmation.clear(spec.name)
-        continue
-      }
-      const { hb } = result
-      const now = Date.now()
+      let hb = byName.get(spec.name) ?? null
+      let now = Date.now()
       const startedAt = workerStartedAt.get(spec.name)
       if (startedAt == null) continue
-      const assessment = assessWorkerHeartbeat({
+      let assessment = assessWorkerHeartbeat({
         heartbeat: hb,
         now,
         startedAt,
@@ -195,21 +196,21 @@ export function startInProcessRuntime(
         checkpointAllowanceMs: heartbeatCheckpointMs() - 5000,
         ownerPid: process.pid,
       })
-      const pool = getPostgresPoolDiagnostics()
+      let pool = getPostgresPoolDiagnostics()
       const decision = restartConfirmation.observe(
         spec.name, assessment.stale, isHeartbeatDatabasePressured(pool),
       )
-      const evidence = {
+      const restartEvidence = () => ({
         worker: spec.name,
         heartbeatSource: hb?.heartbeatSource ?? 'unavailable',
         heartbeatAgeMs: assessment.ageMs,
         thresholdMs: assessment.thresholdMs,
         reason: assessment.reason,
-      }
+      })
       if (decision === 'deferred') {
         logger.warn('[inProcessRuntime]', {
           msg: 'Heartbeat stale; restart deferred by database pressure',
-          ...evidence,
+          ...restartEvidence(),
           pool,
         })
       }
@@ -217,6 +218,34 @@ export function startInProcessRuntime(
 
       const allowAt = nextAllowedRestartAt.get(spec.name) ?? 0
       if (now < allowAt) continue
+
+      // A batch can age while another worker is draining. Never restart
+      // on its snapshot alone: re-read just the suspect immediately before stop.
+      const latest = await safeAsync(
+        getProcessHeartbeat(stationId, spec.name).then(row => ({ row })),
+        `inProcessRuntime.confirmHeartbeat.${spec.name}`,
+      )
+      if (stopped) return
+      if (!latest || workerStartedAt.get(spec.name) !== startedAt) {
+        restartConfirmation.clear(spec.name)
+        continue
+      }
+      hb = latest.row
+      now = Date.now()
+      assessment = assessWorkerHeartbeat({
+        heartbeat: hb,
+        now,
+        startedAt,
+        staleMs: spec.staleMs,
+        checkpointAllowanceMs: heartbeatCheckpointMs() - 5000,
+        ownerPid: process.pid,
+      })
+      pool = getPostgresPoolDiagnostics()
+      if (!assessment.stale || isHeartbeatDatabasePressured(pool)) {
+        restartConfirmation.observe(spec.name, assessment.stale, isHeartbeatDatabasePressured(pool))
+        continue
+      }
+      const evidence = restartEvidence()
 
       logger.warn('[inProcessRuntime]', {
         msg: 'Heartbeat stale; restarting',

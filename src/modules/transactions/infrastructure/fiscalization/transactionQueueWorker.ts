@@ -31,6 +31,7 @@ import { runCreditNoteFiscalization } from '@/src/modules/transactions/infrastru
 import { runFiscalization } from '@/src/modules/transactions/infrastructure/fiscalization/runFiscalization'
 import { getStationLinkingWindowSeconds } from '@/src/modules/transactions/infrastructure/linkingWindow'
 import { transactionQueueRepo } from '@/src/modules/transactions/infrastructure/transactionQueueRepo'
+import { DIRECT_FISCAL_QUEUE_CLAIMS_ENABLED } from '@/src/modules/transactions/infrastructure/transactionQueueSql'
 
 const WORKER_NAME = 'transactionQueueWorker'
 const DEFAULT_POLL_MS = 750
@@ -706,12 +707,16 @@ export function startTransactionQueueWorker(opts?: { pollMs?: number }) {
   // database acquisition cannot accumulate one Promise per interval tick.
   const idlePoll = new IdlePollPolicy(pollMs)
   const drain = createWorkerDrain()
-  void drain.track(runWorkerLoop(idlePoll))
-  void drain.track(runHeartbeat())
-
-  loopTimer = setInterval(() => {
+  // Both direct claim SQL statements are unconditionally false in this
+  // release. Preserve the worker identity/heartbeat, but avoid the empty
+  // claim and advisory-lock cycle. The independent proxy sender is unchanged.
+  if (DIRECT_FISCAL_QUEUE_CLAIMS_ENABLED) {
     void drain.track(runWorkerLoop(idlePoll))
-  }, pollMs)
+    loopTimer = setInterval(() => {
+      void drain.track(runWorkerLoop(idlePoll))
+    }, pollMs)
+  }
+  void drain.track(runHeartbeat())
 
   heartbeatTimer = setInterval(() => {
     void drain.track(runHeartbeat())

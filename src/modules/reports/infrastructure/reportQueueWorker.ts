@@ -3,6 +3,7 @@ import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import { query, queryAll, queryOne } from '@/src/platform/db/postgres'
 import { calculateExponentialBackoffSeconds } from '@/src/platform/queue/retry-policy'
 import { advisoryUnlock, tryAdvisoryLock } from '@/src/shared/db/locks'
+import { IdlePollPolicy } from '@/src/shared/runtime/idle-poll-policy'
 import { upsertProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
 import { getStationId } from '@/src/shared/utils/getStationId'
 import { uuidv4 } from '@/src/shared/utils/uuid'
@@ -136,12 +137,15 @@ export function startReportQueueWorker(opts?: {
   if (started) return
   started = true
 
-  const pollMs = Number(
+  const configuredPollMs = Number(
     opts?.pollMs ??
       process.env.VPOS_REPORT_WORKER_POLL_MS ??
       process.env.VPOS_WORKER_POLL_MS ??
       DEFAULT_POLL_MS,
   )
+  const pollMs = Number.isFinite(configuredPollMs) && configuredPollMs > 0
+    ? configuredPollMs : DEFAULT_POLL_MS
+  const idlePoll = new IdlePollPolicy(pollMs, 5000)
   const maxRetries = Number(
     opts?.maxRetries ?? process.env.VPOS_REPORT_MAX_RETRIES ?? 5,
   )
@@ -160,7 +164,7 @@ export function startReportQueueWorker(opts?: {
     try {
       while (!stop) {
         const now = Date.now()
-        if (now - lastHeartbeat > HEARTBEAT_MS) {
+        if (now - lastHeartbeat >= HEARTBEAT_MS) {
           await upsertProcessHeartbeat({
             stationId: getStationId(),
             processName: WORKER_NAME,
@@ -175,9 +179,12 @@ export function startReportQueueWorker(opts?: {
         if (stop) break
         const batch = await claimNextBatch(5)
         if (!batch.length) {
-          await drain.sleep(pollMs)
+          idlePoll.completed(false)
+          await drain.sleep(idlePoll.delayMs)
           continue
         }
+        // Work found: preserve the existing immediate batch-draining path.
+        idlePoll.reset()
 
         for (const item of batch) {
           try {

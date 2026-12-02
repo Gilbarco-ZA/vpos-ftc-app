@@ -1,3 +1,8 @@
+// All four direct claim statements below are deliberately disabled. Keep
+// their SQL guards as defense in depth; proxy delivery uses separate SQL.
+// Changing this policy requires reviewing all four predicates and routing tests.
+export const DIRECT_FISCAL_QUEUE_CLAIMS_ENABLED = false
+
 export const transactionQueueSql = {
   claimNextBatch: `WITH claimed AS (
       SELECT tq.id

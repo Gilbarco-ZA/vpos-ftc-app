@@ -58,6 +58,7 @@ const ENV_DEFAULTS = Object.freeze({
   DB_DEBUG_ROWS: 'false',
   DB_SLOW_MS: '500',
   VPOS_DB_SLOW_QUERY_MS: '500',
+  VPOS_DB_QUERY_COUNTERS: '1',
 
   // Station/bootstrap
   VPOS_STATION_ID: '',

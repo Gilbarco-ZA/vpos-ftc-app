@@ -3,6 +3,7 @@ import { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg'
 import { getPostgresPoolConfig } from '@/src/platform/config/app-config'
 import { isRecoverablePostgresTransportError } from '@/src/platform/db/postgres/errors'
 import { logDbQuery } from '@/src/platform/db/observability/dbDebug'
+import { recordQueryCounter } from '@/src/platform/db/observability/query-counters'
 import { logSlowQuery } from '@/src/platform/db/observability/slow-query-logger'
 import { logger } from '@/src/shared/utils/logger'
 import { serializeError } from '@/src/shared/utils/serializeError'
@@ -221,6 +222,7 @@ async function executeQuery<T extends QueryResultRow>(
       }
     }
     const duration = Date.now() - start
+    recordQueryCounter(text, duration, result.rowCount)
 
     if (observe) {
       logDbQuery({
@@ -244,6 +246,7 @@ async function executeQuery<T extends QueryResultRow>(
   } catch (err) {
     recordPostgresSuspendFailure()
     const duration = Date.now() - start
+    recordQueryCounter(text, duration, null, true)
     if (observe) {
       logDbQuery({
         adapter: 'postgres',
@@ -336,6 +339,7 @@ export const txQuery = async <
   try {
     const result = await client.query<T>(text, params)
     const duration = Date.now() - start
+    recordQueryCounter(text, duration, result.rowCount)
 
     logDbQuery({
       adapter: 'postgres',
@@ -358,6 +362,7 @@ export const txQuery = async <
   } catch (err) {
     recordPostgresSuspendFailure()
     const duration = Date.now() - start
+    recordQueryCounter(text, duration, null, true)
     logDbQuery({
       adapter: 'postgres',
       text,

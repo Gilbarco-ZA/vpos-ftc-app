@@ -28,6 +28,7 @@ import {
   getLegacyPermDir,
 } from '@/src/platform/config/app-config'
 import { getPostgresPoolDiagnostics } from '@/src/platform/db/postgres'
+import { readQueryCountersIfDue } from '@/src/platform/db/observability/query-counters'
 import { checkHealth as checkPostgresHealth } from '@/src/platform/db/postgres/core'
 import {
   installConsoleCapture,
@@ -411,6 +412,7 @@ async function main() {
         heapTotal: Math.round(memory.heapTotal / (1024 * 1024)),
       },
       postgres: getPostgresPoolDiagnostics(),
+      queryCounters: readQueryCountersIfDue(),
       jplPersistence: getJplPersistenceQueueDiagnostics(),
       jplEventProcessing: getJplEventProcessingQueueDiagnostics(),
       forecourtMaterialization: getForecourtMaterializationQueueDiagnostics(),
