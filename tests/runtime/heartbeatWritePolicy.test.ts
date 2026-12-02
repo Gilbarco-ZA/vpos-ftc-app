@@ -27,3 +27,50 @@ test('concurrent writes coalesce and failed writes do not advance liveness', asy
   ))
   assert.equal(writes, 1)
 })
+
+test('30-second checkpoints preserve live observations without rewriting the row', async () => {
+  let now = 0
+  let writes = 0
+  const policy = new HeartbeatWritePolicy<number>(30_000, () => now)
+  const persist = async () => String(++writes)
+  await policy.write('worker', 'running', persist, now)
+  now = 5000
+  await policy.write('worker', 'running', persist, now)
+  assert.equal(writes, 1)
+  assert.equal(policy.observation('worker', '1', 'running'), 5000)
+  assert.equal(policy.observation('worker', 'foreign', 'running'), undefined)
+  assert.equal(policy.observation('worker', '1', 'error'), undefined)
+  now = 30_000
+  await policy.write('worker', 'running', persist, now)
+  assert.equal(writes, 2)
+  await policy.write('worker', 'error', persist, now)
+  assert.equal(writes, 3)
+})
+
+test('failed or invalidated checkpoints never advance local liveness', async () => {
+  const policy = new HeartbeatWritePolicy<number>(30_000, () => 0)
+  await policy.write('worker', 'running', async () => 'a', 1)
+  await assert.rejects(policy.write('worker', 'error', async () => { throw new Error('db') }, 2))
+  assert.equal(policy.observation('worker', 'a', 'running'), undefined)
+  await policy.write('worker', 'running', async () => 'b', 3)
+  let release!: (value: string) => void
+  const pending = policy.write('worker', 'error', () => new Promise(resolve => { release = resolve }), 4)
+  await Promise.resolve()
+  policy.invalidate('worker')
+  release('c')
+  await pending
+  assert.equal(policy.observation('worker', 'c', 'error'), undefined)
+  await policy.write('worker', 'error', async () => 'd', 5)
+  assert.equal(policy.observation('worker', 'd', 'error'), 5)
+})
+
+test('station invalidation is scoped to that station', async () => {
+  const policy = new HeartbeatWritePolicy<number>(30_000, () => 0)
+  const a = JSON.stringify(['a', 'worker'])
+  const b = JSON.stringify(['ab', 'worker'])
+  await policy.write(a, 'running', async () => 'a', 1)
+  await policy.write(b, 'running', async () => 'b', 2)
+  policy.invalidateStation('a')
+  assert.equal(policy.observation(a, 'a', 'running'), undefined)
+  assert.equal(policy.observation(b, 'b', 'running'), 2)
+})

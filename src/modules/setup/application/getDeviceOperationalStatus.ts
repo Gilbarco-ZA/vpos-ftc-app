@@ -1,5 +1,6 @@
 import { proxyRequest } from '@/src/shared/proxy/client'
 import { getProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
+import { heartbeatReadMaxAgeMs } from '@/src/shared/runtime/heartbeat-timing'
 
 import { getLatestProxyFiscalizationSignal } from '../infrastructure/deviceOperationalStatusRepo'
 
@@ -180,7 +181,7 @@ function buildPrinterStatus(
   const heartbeatAgeMs = heartbeatAt
     ? Date.now() - heartbeatAt.getTime()
     : Number.POSITIVE_INFINITY
-  const stale = !Number.isFinite(heartbeatAgeMs) || heartbeatAgeMs > 30_000
+  const stale = !Number.isFinite(heartbeatAgeMs) || heartbeatAgeMs > heartbeatReadMaxAgeMs(30_000, heartbeat?.heartbeatSource)
 
   let status: PrinterStatus = 'unknown'
   if (!stale && configuredCount <= 0) status = 'not_configured'

@@ -1,5 +1,6 @@
 import { shouldRunInternalFiscalizationWorkers } from '@/src/platform/config/app-config'
-import { getProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
+import { getProcessHeartbeat, invalidateProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
+import { forecourtConfigSyncPollMs, heartbeatReadMaxAgeMs, tanzaniaDailyTotalsPollMs, workerHeartbeatStaleMs } from '@/src/shared/runtime/heartbeat-timing'
 import { kvSet } from '@/src/shared/storage/stationKv'
 import { logger } from '@/src/shared/utils/logger'
 import { safeAsync } from '@/src/shared/utils/safeAsync'
@@ -46,14 +47,8 @@ export function startInProcessRuntime(
   opts?: { monitorMs?: number },
 ) {
   const monitorMs = opts?.monitorMs ?? 10_000
-  const configuredTanzaniaDailyTotalsPollMs = Number(
-    process.env.VPOS_TANZANIA_DAILY_TOTALS_POLL_MS,
-  )
-  const tanzaniaDailyTotalsPollMs =
-    Number.isFinite(configuredTanzaniaDailyTotalsPollMs) &&
-    configuredTanzaniaDailyTotalsPollMs > 0
-      ? configuredTanzaniaDailyTotalsPollMs
-      : 60_000
+  const dailyTotalsPollMs = tanzaniaDailyTotalsPollMs()
+  const configSyncPollMs = forecourtConfigSyncPollMs()
 
   startPosBusListener()
   startFiscalBusListener()
@@ -114,9 +109,9 @@ export function startInProcessRuntime(
       start: () =>
         startTanzaniaDailyTotalsWorker({
           stationId,
-          pollMs: tanzaniaDailyTotalsPollMs,
+          pollMs: dailyTotalsPollMs,
         }),
-      staleMs: Math.max(180_000, tanzaniaDailyTotalsPollMs * 3),
+      staleMs: Math.max(180_000, dailyTotalsPollMs * 3),
       backoffMs: 10_000,
     },
     {
@@ -133,16 +128,17 @@ export function startInProcessRuntime(
     },
     {
       name: 'forecourtConfigSyncWorker',
-      start: () => startForecourtConfigSyncWorker(),
-      staleMs: 60_000,
+      start: () => startForecourtConfigSyncWorker({ pollMs: configSyncPollMs }),
+      staleMs: workerHeartbeatStaleMs('forecourtConfigSyncWorker', 60_000),
       backoffMs: 5_000,
     },
   ]
 
   function startOne(spec: WorkerSpec) {
     try {
-      const h = spec.start()
+      invalidateProcessHeartbeat(stationId, spec.name)
       workerStartedAt.set(spec.name, Date.now())
+      const h = spec.start()
       stopFns.set(spec.name, toStopFn(h))
     } catch (e: any) {
       logger.error('[inProcessRuntime]', {
@@ -164,6 +160,7 @@ export function startInProcessRuntime(
     stopFns.delete(name)
     workerStartedAt.delete(name)
     await fn?.()
+    invalidateProcessHeartbeat(stationId, name)
   }
 
   for (const s of specs) startOne(s)
@@ -187,9 +184,13 @@ export function startInProcessRuntime(
       const last = hb.lastHeartbeatAt
         ? new Date(hb.lastHeartbeatAt).getTime()
         : 0
-      const stale = last && now - last > spec.staleMs
-
-      if (hb.pid != null && Number(hb.pid) !== process.pid && !stale) continue
+      // A foreign process has only a durable checkpoint. Keep its existing
+      // ownership guard, with the extra checkpoint interval for remote readers.
+      if (hb.pid != null && Number(hb.pid) !== process.pid &&
+          last && now - last <= heartbeatReadMaxAgeMs(spec.staleMs, hb.heartbeatSource)) continue
+      // Our workers must report within the original live timeout. A checkpoint
+      // from an earlier start of this worker is not evidence of current liveness.
+      const stale = !last || last < startedAt || now - last > spec.staleMs
       if (!stale) continue
 
       const allowAt = nextAllowedRestartAt.get(spec.name) ?? 0

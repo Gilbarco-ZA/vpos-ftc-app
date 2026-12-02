@@ -1,15 +1,12 @@
 import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import { upsertProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
+import { forecourtConfigSyncPollMs } from '@/src/shared/runtime/heartbeat-timing'
 import { getStationId } from '@/src/shared/utils/getStationId'
 
 import { getForecourtSyncConfig, runForecourtConfigSync } from './service'
 
-const DEFAULT_POLL_MS = Number(
-  process.env.FORECOURT_SYNC_POLL_MS || 10 * 60_000,
-)
-
 export function startForecourtConfigSyncWorker(opts?: { pollMs?: number }) {
-  const pollMs = Math.max(60_000, opts?.pollMs ?? DEFAULT_POLL_MS)
+  const pollMs = forecourtConfigSyncPollMs(opts?.pollMs)
   const stationId = getStationId()
   let stopped = false
   const drain = createWorkerDrain()

@@ -1,13 +1,7 @@
 import { query, queryAll, queryOne } from '@/src/platform/db/postgres'
 
+import { heartbeatCheckpointMs } from './heartbeat-timing'
 import { HeartbeatWritePolicy } from './heartbeat-write-policy'
-
-declare global {
-  var __vposHeartbeatWritePolicy: HeartbeatWritePolicy | undefined
-}
-
-const heartbeatWrites = (globalThis.__vposHeartbeatWritePolicy ??=
-  new HeartbeatWritePolicy())
 
 export type ProcessHeartbeat = {
   stationId: string
@@ -19,6 +13,45 @@ export type ProcessHeartbeat = {
   lastError?: string | null
   restartCount: number
   lastHeartbeatAt: string
+  // Same-process readers may see a newer observation than the durable checkpoint.
+  lastPersistedHeartbeatAt?: string
+  heartbeatSource?: 'local' | 'persisted'
+}
+
+type PersistedHeartbeat = ProcessHeartbeat & { checkpoint: string }
+
+declare global {
+  var __vposHeartbeatWritePolicy: HeartbeatWritePolicy<ProcessHeartbeat> | undefined
+}
+
+const heartbeatWrites = (globalThis.__vposHeartbeatWritePolicy ??=
+  new HeartbeatWritePolicy<ProcessHeartbeat>(heartbeatCheckpointMs()))
+
+function heartbeatKey(stationId: string, processName: string) {
+  return JSON.stringify([stationId, processName])
+}
+
+function heartbeatSignature(row: ProcessHeartbeat) {
+  return JSON.stringify([
+    row.pid ?? null, row.status, row.connected, row.lastError ?? null, row.restartCount,
+  ])
+}
+
+function observedHeartbeat(row: PersistedHeartbeat): ProcessHeartbeat {
+  const { checkpoint, ...persisted } = row
+  const observed = heartbeatWrites.observation(
+    heartbeatKey(row.stationId, row.processName), checkpoint, heartbeatSignature(row),
+  )
+  return {
+    ...persisted,
+    ...(observed ?? {}),
+    lastPersistedHeartbeatAt: persisted.lastHeartbeatAt,
+    heartbeatSource: observed ? 'local' : 'persisted',
+  }
+}
+
+export function invalidateProcessHeartbeat(stationId: string, processName: string) {
+  heartbeatWrites.invalidate(heartbeatKey(stationId, processName))
 }
 
 export async function upsertProcessHeartbeat(input: {
@@ -42,76 +75,74 @@ export async function upsertProcessHeartbeat(input: {
     restartCount = 0,
   } = input
 
-  const key = JSON.stringify([stationId, processName])
-  // Metrics may include timestamps or counters; they are sampled periodically.
-  // Persist actual state transitions immediately.
-  const signature = JSON.stringify([pid, status, connected, lastError, restartCount])
-  await heartbeatWrites.write(key, signature, async () => {
-    await query(
-    `INSERT INTO process_heartbeats
-       (station_id, process_name, pid, status, connected, metrics, last_error, restart_count, last_heartbeat_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8, NOW())
-     ON CONFLICT (station_id, process_name)
-     DO UPDATE SET
-       pid = EXCLUDED.pid,
-       status = EXCLUDED.status,
-       connected = EXCLUDED.connected,
-       metrics = EXCLUDED.metrics,
-       last_error = EXCLUDED.last_error,
-       restart_count = EXCLUDED.restart_count,
-       last_heartbeat_at = NOW(),
-       updated_at = NOW()`,
-    [
-      stationId,
-      processName,
-      pid,
-      status,
-      connected,
-      metrics,
-      lastError,
-      restartCount,
-    ],
-    )
-  })
+  const observation: ProcessHeartbeat = {
+    stationId, processName, pid, status, connected, metrics, lastError, restartCount,
+    lastHeartbeatAt: new Date().toISOString(),
+  }
+  // Metrics may include timestamps or counters; sample them periodically on disk.
+  // Significant state transitions still persist immediately.
+  await heartbeatWrites.write(
+    heartbeatKey(stationId, processName),
+    heartbeatSignature(observation),
+    async () => {
+      const row = await queryOne<{ checkpoint: string }>(
+        `INSERT INTO process_heartbeats
+           (station_id, process_name, pid, status, connected, metrics, last_error, restart_count, last_heartbeat_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8, NOW())
+         ON CONFLICT (station_id, process_name)
+         DO UPDATE SET
+           pid = EXCLUDED.pid,
+           status = EXCLUDED.status,
+           connected = EXCLUDED.connected,
+           metrics = EXCLUDED.metrics,
+           last_error = EXCLUDED.last_error,
+           restart_count = EXCLUDED.restart_count,
+           last_heartbeat_at = NOW(),
+           updated_at = NOW()
+         RETURNING last_heartbeat_at::text AS checkpoint`,
+        [stationId, processName, pid, status, connected, metrics, lastError, restartCount],
+      )
+      if (!row?.checkpoint) throw new Error('Heartbeat checkpoint was not returned')
+      return row.checkpoint
+    },
+    observation,
+  )
 }
+
+const HEARTBEAT_COLUMNS = `station_id as "stationId",
+            process_name as "processName",
+            pid,
+            status,
+            connected,
+            metrics,
+            last_error as "lastError",
+            restart_count as "restartCount",
+            last_heartbeat_at as "lastHeartbeatAt",
+            last_heartbeat_at::text AS checkpoint`
 
 export async function getProcessHeartbeat(
   stationId: string,
   processName: string,
 ) {
-  return await queryOne<ProcessHeartbeat>(
-    `SELECT station_id as "stationId",
-            process_name as "processName",
-            pid,
-            status,
-            connected,
-            metrics,
-            last_error as "lastError",
-            restart_count as "restartCount",
-            last_heartbeat_at as "lastHeartbeatAt"
+  const row = await queryOne<PersistedHeartbeat>(
+    `SELECT ${HEARTBEAT_COLUMNS}
        FROM process_heartbeats
       WHERE station_id = $1 AND process_name = $2`,
     [stationId, processName],
   )
+  return row ? observedHeartbeat(row) : null
 }
 
 export async function getAllProcessHeartbeats(
   stationId: string,
 ): Promise<ProcessHeartbeat[]> {
-  return await queryAll<ProcessHeartbeat>(
-    `SELECT station_id as "stationId",
-            process_name as "processName",
-            pid,
-            status,
-            connected,
-            metrics,
-            last_error as "lastError",
-            restart_count as "restartCount",
-            last_heartbeat_at as "lastHeartbeatAt"
+  const rows = await queryAll<PersistedHeartbeat>(
+    `SELECT ${HEARTBEAT_COLUMNS}
        FROM process_heartbeats
       WHERE station_id = $1`,
     [stationId],
   )
+  return rows.map(observedHeartbeat)
 }
 
 export async function clearProcessErrors(stationId: string) {

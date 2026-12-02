@@ -13,6 +13,8 @@ import { getPpxConfig } from '@/src/platform/integrations/ppx/config'
 import { getEffectivePosBackend } from '@/src/shared/integrations/posBackend'
 import { getEnvValue } from '@/src/shared/config/envDb'
 import { getStationSettings } from '@/src/shared/config/stationSettings'
+import { getAllProcessHeartbeats } from '@/src/shared/runtime/heartbeats'
+import { heartbeatReadMaxAgeMs } from '@/src/shared/runtime/heartbeat-timing'
 import { safeAsync } from '@/src/shared/utils/safeAsync'
 
 const DEFAULT_HEARTBEAT_MAX_AGE_MS = 20_000
@@ -153,16 +155,10 @@ async function checkWorkers(stationId: string) {
     required.push('proxySenderWorker')
   }
 
-  const rows = await queryAll<any>(
-    `SELECT process_name, last_heartbeat_at
-     FROM process_heartbeats
-     WHERE station_id = $1 AND process_name = ANY($2::text[])`,
-    [stationId, required],
-  ).catch(() => [])
+  const rows = await getAllProcessHeartbeats(stationId).catch(() => [])
 
   const now = Date.now()
-  const byName = new Map<string, any>()
-  for (const row of rows) byName.set(String(row.process_name), row)
+  const byName = new Map(rows.map(row => [row.processName, row]))
 
   const missing: string[] = []
   const stale: { processName: string; ageMs: number }[] = []
@@ -173,9 +169,9 @@ async function checkWorkers(stationId: string) {
       missing.push(name)
       continue
     }
-    const heartbeatAt = new Date(row.last_heartbeat_at).getTime()
+    const heartbeatAt = new Date(row.lastHeartbeatAt).getTime()
     const ageMs = now - heartbeatAt
-    if (!Number.isFinite(ageMs) || ageMs > HEARTBEAT_MAX_AGE_MS) {
+    if (!Number.isFinite(ageMs) || ageMs > heartbeatReadMaxAgeMs(HEARTBEAT_MAX_AGE_MS, row.heartbeatSource)) {
       stale.push({ processName: name, ageMs })
     }
   }

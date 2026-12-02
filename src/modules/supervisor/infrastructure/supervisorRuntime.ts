@@ -7,6 +7,7 @@ import {
   getAllProcessHeartbeats,
   upsertProcessHeartbeat,
 } from '@/src/shared/runtime/heartbeats'
+import { heartbeatReadMaxAgeMs, positiveMs, workerHeartbeatStaleMs } from '@/src/shared/runtime/heartbeat-timing'
 import { kvGet, kvSet } from '@/src/shared/storage/stationKv'
 import { safeAsync } from '@/src/shared/utils/safeAsync'
 
@@ -180,7 +181,7 @@ export class SupervisorRuntime {
       heartbeats = {}
     }
 
-    const staleAfterMs = Number(process.env.VPOS_HEARTBEAT_STALE_MS || 15_000)
+    const staleAfterMs = positiveMs(process.env.VPOS_HEARTBEAT_STALE_MS, 15_000)
 
     const processes: Record<string, SupervisorProcessStatus> = {}
     for (const name of names) {
@@ -204,18 +205,21 @@ export class SupervisorRuntime {
         : (hb as any)?.last_heartbeat_at
           ? new Date((hb as any).last_heartbeat_at).getTime()
           : null
-      const isStale = lastHbAt != null ? now - lastHbAt > staleAfterMs : false
+      const maxAge = heartbeatReadMaxAgeMs(
+        workerHeartbeatStaleMs(name, staleAfterMs),
+        hb?.heartbeatSource,
+      )
+      const isStale = lastHbAt != null
+        ? !Number.isFinite(lastHbAt) || now - lastHbAt > maxAge
+        : false
       const connectedFromHeartbeat = (hb as any)?.connected ?? false
 
       processes[name] = {
-        status: isStale ? 'stale' : derivedStatus,
+        status: !enabled ? 'disabled' : isStale ? 'stale' : derivedStatus,
         pid: (hb as any)?.pid ?? (name === 'api' ? process.pid : undefined),
         uptime: getRuntimeUptimeSeconds(),
         lastHealthCheck: override.lastHealthCheck ?? lastHbAt ?? now,
-        connected:
-          override.connected ??
-          (!isStale && connectedFromHeartbeat) ??
-          (enabled && derivedStatus !== 'stopped'),
+        connected: enabled && !isStale && (override.connected ?? connectedFromHeartbeat),
         metrics: (hb as any)?.metrics ?? null,
         lastError:
           override.lastError ??

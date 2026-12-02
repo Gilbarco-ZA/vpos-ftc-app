@@ -1,39 +1,56 @@
-type State = { signature: string; writtenAt: number }
-type Entry = { state?: State; pending?: Promise<void> }
+type State<T> = {
+  signature: string
+  writtenAt: number
+  checkpoint: string | void
+  observation?: T
+}
+type Entry<T> = { state?: State<T>; pending?: Promise<void>; users: number; generation: number }
 
-/** Process-local write coalescing. Never refresh persisted liveness on a failed write. */
-export class HeartbeatWritePolicy {
-  private readonly entries = new Map<string, Entry>()
+/** Coalesce checkpoints, but only expose observations backed by a successful write. */
+export class HeartbeatWritePolicy<T = unknown> {
+  private readonly entries = new Map<string, Entry<T>>()
 
   constructor(
     private readonly intervalMs = 5000,
     private readonly now = () => performance.now(),
   ) {}
 
-  async write(key: string, signature: string, persist: () => Promise<void>) {
+  async write(key: string, signature: string, persist: () => Promise<string | void>, observation?: T) {
     let entry = this.entries.get(key)
     if (!entry) {
-      entry = {}
+      entry = { users: 0, generation: 0 }
       this.entries.set(key, entry)
     }
-    while (entry.pending) await entry.pending.catch(() => {})
-    const last = entry.state
-    if (last && last.signature === signature &&
-        this.now() - last.writtenAt < this.intervalMs) return
-
-    const pending = Promise.resolve().then(async () => {
-      await persist()
-      entry.state = { signature, writtenAt: this.now() }
-    })
-    entry.pending = pending
+    entry.users++
     try {
-      await pending
+      while (entry.pending) await entry.pending.catch(() => {})
+      const last = entry.state
+      if (last && last.signature === signature &&
+          this.now() - last.writtenAt < this.intervalMs) {
+        last.observation = observation
+        return
+      }
+      const generation = entry.generation
+      // Do not publish a newer observation while a transition/checkpoint is pending.
+      entry.state = undefined
+      const pending = Promise.resolve().then(async () => {
+        const checkpoint = await persist()
+        if (entry.generation === generation) {
+          entry.state = { signature, writtenAt: this.now(), checkpoint, observation }
+        }
+      })
+      entry.pending = pending
+      try {
+        await pending
+      } finally {
+        if (entry.pending === pending) entry.pending = undefined
+      }
     } finally {
-      if (entry.pending === pending) entry.pending = undefined
-      // Keep this process-local cache bounded; never evict an in-flight write.
+      entry.users--
+      // Never evict entries with pending or queued callers.
       if (this.entries.size > 2048) {
         for (const [id, value] of this.entries) {
-          if (id !== key && !value.pending) {
+          if (id !== key && value.users === 0) {
             this.entries.delete(id)
             if (this.entries.size <= 2048) break
           }
@@ -42,11 +59,24 @@ export class HeartbeatWritePolicy {
     }
   }
 
+  observation(key: string, checkpoint: string, signature: string): T | undefined {
+    const state = this.entries.get(key)?.state
+    return state && state.checkpoint === checkpoint && state.signature === signature
+      ? state.observation
+      : undefined
+  }
+
+  invalidate(key: string) {
+    const entry = this.entries.get(key)
+    if (entry) {
+      entry.generation++
+      entry.state = undefined
+    }
+  }
+
   invalidateStation(stationId: string) {
-    for (const [key, entry] of this.entries) {
-      if (key.startsWith(JSON.stringify([stationId]).slice(0, -1) + ',')) {
-        entry.state = undefined
-      }
+    for (const key of this.entries.keys()) {
+      if (key.startsWith(JSON.stringify([stationId]).slice(0, -1) + ',')) this.invalidate(key)
     }
   }
 }
