@@ -15,6 +15,7 @@ const runtime = readFileSync(
   'src/modules/runtime/infrastructure/inProcessRuntime.ts',
   'utf8',
 )
+const watchdog = readFileSync('src/shared/runtime/heartbeat-watchdog.ts', 'utf8')
 
 test('high-frequency database workers are single-flight and yield to foreground pool pressure', () => {
   for (const source of [posWorker, txWorker]) {
@@ -38,6 +39,9 @@ test('session advisory locks retain and release the same pooled client', () => {
 
 test('runtime monitor gives newly-started workers a heartbeat grace period', () => {
   assert.match(runtime, /workerStartedAt/)
-  assert.match(runtime, /startupGraceMs/)
-  assert.match(runtime, /Number\(hb\.pid\) !== process\.pid/)
+  assert.match(runtime, /assessWorkerHeartbeat/)
+  assert.match(watchdog, /startup_grace/)
+  assert.match(watchdog, /Number\(heartbeat\.pid\) !== ownerPid/)
+  assert.match(runtime, /restartConfirmation\.observe/)
+  assert.match(runtime, /decision !== 'restart'/)
 })

@@ -74,3 +74,49 @@ test('station invalidation is scoped to that station', async () => {
   assert.equal(policy.observation(a, 'a', 'running'), undefined)
   assert.equal(policy.observation(b, 'b', 'running'), 2)
 })
+
+test('unchanged pending checkpoint keeps the last successful observation, not the new one', async () => {
+  let now = 0
+  const policy = new HeartbeatWritePolicy<number>(30_000, () => now)
+  await policy.write('worker', 'running', async () => 'a', 0)
+  now = 25_000
+  await policy.write('worker', 'running', async () => 'unused', now)
+  now = 30_000
+  let release!: (value: string) => void
+  const pending = policy.write('worker', 'running', () => new Promise(resolve => { release = resolve }), now)
+  await Promise.resolve()
+  assert.equal(policy.observation('worker', 'a', 'running'), 25_000)
+  assert.equal(policy.observation('worker', 'b', 'running'), undefined)
+  release('b')
+  await pending
+  // A reader that received the old database row after commit must fall back to persisted freshness.
+  assert.equal(policy.observation('worker', 'a', 'running'), undefined)
+  assert.equal(policy.observation('worker', 'b', 'running'), 30_000)
+})
+
+test('failed unchanged checkpoint clears the old observation and retries', async () => {
+  let now = 0
+  const policy = new HeartbeatWritePolicy<number>(30_000, () => now)
+  await policy.write('worker', 'running', async () => 'a', 0)
+  now = 30_000
+  await assert.rejects(policy.write('worker', 'running', async () => { throw new Error('db') }, now))
+  assert.equal(policy.observation('worker', 'a', 'running'), undefined)
+  await policy.write('worker', 'running', async () => 'b', now)
+  assert.equal(policy.observation('worker', 'b', 'running'), 30_000)
+})
+
+test('invalidation discards queued calls from a previous generation', async () => {
+  const policy = new HeartbeatWritePolicy<number>(30_000, () => 0)
+  let release!: (value: string) => void
+  const pending = policy.write('worker', 'running', () => new Promise(resolve => { release = resolve }), 1)
+  await Promise.resolve()
+  let obsoleteWrites = 0
+  const queued = policy.write('worker', 'error', async () => { obsoleteWrites++; return 'obsolete' }, 2)
+  policy.invalidate('worker')
+  const current = policy.write('worker', 'running', async () => 'current', 3)
+  release('old')
+  await Promise.all([pending, queued, current])
+  assert.equal(obsoleteWrites, 0)
+  assert.equal(policy.observation('worker', 'old', 'running'), undefined)
+  assert.equal(policy.observation('worker', 'current', 'running'), 3)
+})

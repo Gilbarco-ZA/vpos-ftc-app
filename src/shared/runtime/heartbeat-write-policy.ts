@@ -21,18 +21,22 @@ export class HeartbeatWritePolicy<T = unknown> {
       entry = { users: 0, generation: 0 }
       this.entries.set(key, entry)
     }
+    const generation = entry.generation
     entry.users++
     try {
       while (entry.pending) await entry.pending.catch(() => {})
+      // A call queued before a stop/start or clear must not publish into the new generation.
+      if (entry.generation !== generation) return
       const last = entry.state
       if (last && last.signature === signature &&
           this.now() - last.writtenAt < this.intervalMs) {
         last.observation = observation
         return
       }
-      const generation = entry.generation
-      // Do not publish a newer observation while a transition/checkpoint is pending.
-      entry.state = undefined
+      // Keep the last successful observation for an unchanged-state checkpoint.
+      // A transition must not expose the previous state as current. Neither path
+      // publishes the new observation before persistence succeeds.
+      if (last?.signature !== signature) entry.state = undefined
       const pending = Promise.resolve().then(async () => {
         const checkpoint = await persist()
         if (entry.generation === generation) {
@@ -42,6 +46,9 @@ export class HeartbeatWritePolicy<T = unknown> {
       entry.pending = pending
       try {
         await pending
+      } catch (error) {
+        if (entry.generation === generation) entry.state = undefined
+        throw error
       } finally {
         if (entry.pending === pending) entry.pending = undefined
       }

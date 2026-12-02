@@ -1,6 +1,8 @@
 import { shouldRunInternalFiscalizationWorkers } from '@/src/platform/config/app-config'
+import { getPostgresPoolDiagnostics } from '@/src/platform/db/postgres'
 import { getProcessHeartbeat, invalidateProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
-import { forecourtConfigSyncPollMs, heartbeatReadMaxAgeMs, tanzaniaDailyTotalsPollMs, workerHeartbeatStaleMs } from '@/src/shared/runtime/heartbeat-timing'
+import { forecourtConfigSyncPollMs, heartbeatCheckpointMs, tanzaniaDailyTotalsPollMs, workerHeartbeatStaleMs } from '@/src/shared/runtime/heartbeat-timing'
+import { assessWorkerHeartbeat, HeartbeatRestartConfirmation, isHeartbeatDatabasePressured } from '@/src/shared/runtime/heartbeat-watchdog'
 import { kvSet } from '@/src/shared/storage/stationKv'
 import { logger } from '@/src/shared/utils/logger'
 import { safeAsync } from '@/src/shared/utils/safeAsync'
@@ -59,6 +61,7 @@ export function startInProcessRuntime(
   const restartCounts = new Map<string, number>()
   const nextAllowedRestartAt = new Map<string, number>()
   const workerStartedAt = new Map<string, number>()
+  const restartConfirmation = new HeartbeatRestartConfirmation()
 
   const specs: WorkerSpec[] = [
     {
@@ -136,6 +139,7 @@ export function startInProcessRuntime(
 
   function startOne(spec: WorkerSpec) {
     try {
+      restartConfirmation.clear(spec.name)
       invalidateProcessHeartbeat(stationId, spec.name)
       workerStartedAt.set(spec.name, Date.now())
       const h = spec.start()
@@ -159,6 +163,7 @@ export function startInProcessRuntime(
     const fn = stopFns.get(name)
     stopFns.delete(name)
     workerStartedAt.delete(name)
+    restartConfirmation.clear(name)
     await fn?.()
     invalidateProcessHeartbeat(stationId, name)
   }
@@ -167,35 +172,57 @@ export function startInProcessRuntime(
 
   async function monitorTick() {
     if (stopped) return
-    const now = Date.now()
-
     for (const spec of specs) {
-      const hb = await safeAsync(
-        getProcessHeartbeat(stationId, spec.name),
+      // Preserve the distinction between an absent row and a failed read.
+      const result = await safeAsync(
+        getProcessHeartbeat(stationId, spec.name).then(hb => ({ hb })),
         `inProcessRuntime.heartbeat.${spec.name}`,
       )
       if (stopped) return
-      if (!hb) continue
-
-      const startedAt = workerStartedAt.get(spec.name) ?? now
-      const startupGraceMs = Math.min(30_000, spec.staleMs)
-      if (now - startedAt < startupGraceMs) continue
-
-      const last = hb.lastHeartbeatAt
-        ? new Date(hb.lastHeartbeatAt).getTime()
-        : 0
-      // A foreign process has only a durable checkpoint. Keep its existing
-      // ownership guard, with the extra checkpoint interval for remote readers.
-      if (hb.pid != null && Number(hb.pid) !== process.pid &&
-          last && now - last <= heartbeatReadMaxAgeMs(spec.staleMs, hb.heartbeatSource)) continue
-      // Our workers must report within the original live timeout. A checkpoint
-      // from an earlier start of this worker is not evidence of current liveness.
-      const stale = !last || last < startedAt || now - last > spec.staleMs
-      if (!stale) continue
+      if (!result) {
+        restartConfirmation.clear(spec.name)
+        continue
+      }
+      const { hb } = result
+      const now = Date.now()
+      const startedAt = workerStartedAt.get(spec.name)
+      if (startedAt == null) continue
+      const assessment = assessWorkerHeartbeat({
+        heartbeat: hb,
+        now,
+        startedAt,
+        staleMs: spec.staleMs,
+        checkpointAllowanceMs: heartbeatCheckpointMs() - 5000,
+        ownerPid: process.pid,
+      })
+      const pool = getPostgresPoolDiagnostics()
+      const decision = restartConfirmation.observe(
+        spec.name, assessment.stale, isHeartbeatDatabasePressured(pool),
+      )
+      const evidence = {
+        worker: spec.name,
+        heartbeatSource: hb?.heartbeatSource ?? 'unavailable',
+        heartbeatAgeMs: assessment.ageMs,
+        thresholdMs: assessment.thresholdMs,
+        reason: assessment.reason,
+      }
+      if (decision === 'deferred') {
+        logger.warn('[inProcessRuntime]', {
+          msg: 'Heartbeat stale; restart deferred by database pressure',
+          ...evidence,
+          pool,
+        })
+      }
+      if (decision !== 'restart') continue
 
       const allowAt = nextAllowedRestartAt.get(spec.name) ?? 0
       if (now < allowAt) continue
 
+      logger.warn('[inProcessRuntime]', {
+        msg: 'Heartbeat stale; restarting',
+        ...evidence,
+        pool,
+      })
       await stopOne(spec.name)
       if (stopped) return
 
@@ -210,7 +237,8 @@ export function startInProcessRuntime(
 
       await safeAsync(
         kvSet(stationId, 'vpos.runtime.lastError', {
-          worker: spec.name,
+          ...evidence,
+          restartCount: count,
           error: `Heartbeat stale; restarting (count=${count}, backoffMs=${backoff})`,
           at: new Date().toISOString(),
         }),

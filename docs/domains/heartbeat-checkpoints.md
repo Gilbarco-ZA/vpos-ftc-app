@@ -34,3 +34,27 @@ runlevel suspension and country-specific worker routes. Capture comparable
 idle table statistics and NGPAT measurements; physical I/O improvement is not
 assumed from logical write reductions. Confirm external direct SQL consumers
 accept the checkpoint cadence; use the legacy 5000 setting where required.
+
+## R4.7 — Checkpoint/read race and watchdog confirmation
+
+t082 CPB539 evidence: 234 heartbeat updates in 704.27s (77.7% lower rate
+than t080); 234/234 HOT updates. A transactionQueueWorker stale restart was
+recorded at 10:19:03 SAST on 2026-12-02. Its exact cause was not observable.
+The prior policy cleared the matching observation while a routine checkpoint
+was pending, creating a stale-read window.
+
+- An unchanged pending checkpoint retains only its previous successful
+  observation; transition writes still invalidate it. Failure clears it.
+  Calls queued before invalidation cannot publish into the new generation.
+- The watchdog retains the original local timeout, uses the existing bounded
+  checkpoint allowance for persisted-only rows, and requires consecutive stale
+  readings on separate monitor ticks. Fresh readings, failed DB reads and
+  database pressure interrupt confirmation. Persistent pressure defers restarts
+  until the database can be assessed; it never advances liveness timestamps.
+  Successful reads of missing rows are eligible for confirmation after startup
+  grace. Foreign fresh ownership remains protected.
+- Restart/defer diagnostics include worker, source, age, threshold and reason;
+  the restart evidence is retained in the existing runtime error KV entry.
+- No changes to worker polling, SQL migration 1451, print jobs, fiscal durability
+  or package manager. Validate on hardware with the original 30s checkpoint
+  setting, repeat the idle observation window, then suspension/resume and NGPAT.
