@@ -1,6 +1,6 @@
 {
   "name": "@gilbarcoafs/vpos-ftc-app",
-  "version": "0.1.57",
+  "version": "0.1.84",
   "private": true,
   "main": "start.cjs",
   "engines": {

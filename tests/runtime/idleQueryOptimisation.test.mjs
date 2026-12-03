@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-const read = path => readFileSync(path, 'utf8')
+const read = path =>
+  readFileSync(path, 'utf8').replace(/\r\n/g, '\n')
 
 test('supervisor monitor retains API heartbeat and recovery without calculating unused status', () => {
   const monitor = read('src/modules/runtime/infrastructure/supervisorMonitorWorker.ts')
