@@ -9,6 +9,11 @@ import { logger } from '@/src/shared/utils/logger'
 import { serializeError } from '@/src/shared/utils/serializeError'
 
 import { recordForecourtEvent } from '@/src/modules/forecourt/infrastructure/persistence'
+import { IdleFpStatusHistory } from './idleFpStatusHistory'
+
+const idleFpStatusHistory = new IdleFpStatusHistory()
+
+export const resetIdleFpStatusHistory = () => idleFpStatusHistory.reset()
 
 export const syncAdapterState = (
   stationId: string,
@@ -173,6 +178,16 @@ const enqueueJplPersistence = (args: PersistJplEventArgs) => {
 export const persistJplEventOnce = async (args: PersistJplEventArgs) => {
   const { stationId, eventType, payload } = args
   if (!shouldPersistEventType(eventType)) return
+
+  // Pump status must not use the coarse legacy event key: different states
+  // for the same FpId may arrive within three seconds.
+  if (/^FpStatus_resp(?:_|$)/.test(eventType)) {
+    const committed = idleFpStatusHistory.prepare(stationId, eventType, payload)
+    if (!committed) return
+    await enqueueJplPersistence(args)
+    committed()
+    return
+  }
 
   const dedupe = getPersistDedupe()
   const key = JSON.stringify([

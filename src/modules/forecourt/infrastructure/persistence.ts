@@ -264,6 +264,16 @@ async function materializeForecourtEventState(args: {
   const { id, stationId, eventType, payload, occurredAt, fpId, status } = args
   const norm = normalizeForecourtEvent(eventType, payload)
 
+  // Diagnostic-only messages (including routine tank data handled elsewhere)
+  // need no database transaction when this projection has nothing to write.
+  if (
+    fpId == null &&
+    norm.pumpStatus?.fpId == null &&
+    norm.priceSetStatus?.priceSetId == null &&
+    norm.priceSet?.priceSetId == null &&
+    !norm.transactions?.length
+  ) return
+
   await withTransaction(async (client) => {
     if (fpId != null) {
       await txQuery(

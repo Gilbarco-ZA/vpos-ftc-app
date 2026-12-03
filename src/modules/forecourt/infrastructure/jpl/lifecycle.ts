@@ -46,6 +46,7 @@ import {
 import {
   getJplPersistenceQueueDiagnostics,
   persistJplEventOnce,
+  resetIdleFpStatusHistory,
   syncAdapterState,
 } from '@/src/modules/forecourt/infrastructure/jpl/persistence'
 import {
@@ -1805,6 +1806,7 @@ const dispatchMultiMessage = async (
 }
 
 const disposeProtocolListeners = () => {
+  resetIdleFpStatusHistory()
   clearConnectionMonitors()
   if (globalThis.__jplTcpProtocolDisposers?.length) {
     for (const dispose of globalThis.__jplTcpProtocolDisposers) {
