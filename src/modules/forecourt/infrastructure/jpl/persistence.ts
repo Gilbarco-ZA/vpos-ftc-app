@@ -182,10 +182,9 @@ export const persistJplEventOnce = async (args: PersistJplEventArgs) => {
   // Pump status must not use the coarse legacy event key: different states
   // for the same FpId may arrive within three seconds.
   if (/^FpStatus_resp(?:_|$)/.test(eventType)) {
-    const committed = idleFpStatusHistory.prepare(stationId, eventType, payload)
-    if (!committed) return
-    await enqueueJplPersistence(args)
-    committed()
+    await idleFpStatusHistory.persist(stationId, eventType, payload, () =>
+      enqueueJplPersistence(args),
+    )
     return
   }
 

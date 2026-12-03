@@ -70,6 +70,9 @@ describe('DOMS/JPL simulator harness', () => {
     assert.deepEqual(response.correlationId, { id: 'fp-all' })
     assert.equal(response.solicited, true)
     assert.equal((response.data.messages as unknown[]).length, 2)
+    for (const message of response.data.messages as Array<{ data: { FpMainState: { value: string } } }>) {
+      assert.equal(message.data.FpMainState.value, '02H')
+    }
   })
 
   it('returns syntax/access-safe reject responses for unsupported messages', () => {

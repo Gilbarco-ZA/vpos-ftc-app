@@ -6,6 +6,7 @@ import { uuidv4 } from '@/src/shared/utils/uuid'
 import { prepareForecourtEventStorage } from '@/src/modules/forecourt/domain/forecourtEventRetention'
 import { extractJplUnattendedReceiptCapture } from '@/src/modules/forecourt/infrastructure/jpl/unattendedTransactions'
 import { normalizeForecourtEvent } from '@/src/modules/forecourt/infrastructure/normalize'
+import { basicFpStatusProjection } from '@/src/modules/forecourt/infrastructure/jpl/idleFpStatusHistory'
 
 type ForecourtEventInsert = {
   stationId: string
@@ -205,8 +206,9 @@ const enqueueForecourtMaterialization = (args: MaterializationArgs) => {
 export async function recordForecourtEvent(input: ForecourtEventInsert) {
   const id = uuidv4()
   const occurredAt = coerceOccurredAt(input.occurredAt)
-  const fpId = extractFpId(input.payload)
-  const status = extractStatus(input.payload)
+  const basicStatus = basicFpStatusProjection(input.eventType, input.payload)
+  const fpId = basicStatus?.fpId ?? extractFpId(input.payload)
+  const status = basicStatus?.status ?? extractStatus(input.payload)
   const storedEvent = prepareForecourtEventStorage({
     source: input.source,
     eventType: input.eventType,
@@ -262,6 +264,31 @@ async function materializeForecourtEventState(args: {
   status: string | null
 }) {
   const { id, stationId, eventType, payload, occurredAt, fpId, status } = args
+  const basicStatus = basicFpStatusProjection(eventType, payload)
+  if (basicStatus) {
+    // A basic status is one projection write, not an UPDATE against a
+    // potentially absent row. Retain its actual FpId and durable event ID.
+    // Ignore a delayed older event when another worker has already projected
+    // a more recent event for the same pump.
+    await query(
+      `INSERT INTO forecourt_state
+        (id, station_id, fp_id, status, last_event_id, last_event_type, data, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+       ON CONFLICT (station_id, fp_id)
+       DO UPDATE SET status = COALESCE(EXCLUDED.status, forecourt_state.status),
+                     last_event_id = EXCLUDED.last_event_id,
+                     last_event_type = EXCLUDED.last_event_type,
+                     data = EXCLUDED.data,
+                     updated_at = NOW()
+       WHERE COALESCE(
+         (SELECT received_at FROM forecourt_events WHERE id = forecourt_state.last_event_id),
+         '-infinity'::timestamptz
+       ) <= (SELECT received_at FROM forecourt_events WHERE id = EXCLUDED.last_event_id)`,
+      [uuidv4(), stationId, basicStatus.fpId, basicStatus.status, id, eventType, payload],
+    )
+    return
+  }
+
   const norm = normalizeForecourtEvent(eventType, payload)
 
   // Diagnostic-only messages (including routine tank data handled elsewhere)

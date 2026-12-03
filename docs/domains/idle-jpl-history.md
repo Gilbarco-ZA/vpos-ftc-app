@@ -30,3 +30,8 @@ multi-message status, supervised/unsupervised replay, sequence reuse and
 clear-after-durable-capture; native suspend/resume; compare t084 and t085
 15-minute NGPAT, database and event counts with same Proxy/print configuration.
 No improvement in physical writes is assumed before hardware evidence.
+
+
+## t086 correction (2026-12-03)
+
+T085 observed 210 basic pump history records in 30 minutes, only four distinct per-pump hashes. `forecourt_state` was empty. Identical in-flight writes share a promise and failures permit retry. The full canonical payload hash is used; a three-second burst window applies to valid basic SUBC 00 messages not eligible for the longer healthy idle checkpoint, preserving changed status and dedicated error events. Alternate variants and malformed/unknown fields are not suppressed. No claim that the 30-minute hashes establish healthy idle flags. Corrected simulator Idle code to 02H per 806449/04 p.127. Basic status projection now uses the actual uppercase FpId, matching state enum and one upsert against the durable event ID; no schema changes. This creates missing state rows, so projection writes may offset some history savings. Qualify current status, four-pump transitions, first projection creation, delayed event ordering and transaction replay, with 15-minute comparable idle NGPAT and table counts. Do not qualify compliance based on history reduction alone.

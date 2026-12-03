@@ -1035,7 +1035,7 @@ export class DomsJplSimulatorResponder {
       data: {
         FpId: fpId,
         SmId: '01',
-        FpMainState: enumValue('Idle', '01H'),
+        FpMainState: enumValue('Idle', '02H'),
         FpSubStates: bitFlags(86, {
           IsSupervised: 2,
           IsOnline: 4,

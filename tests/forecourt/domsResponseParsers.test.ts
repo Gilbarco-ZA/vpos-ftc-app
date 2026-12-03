@@ -44,7 +44,7 @@ describe('DOMS/JPL typed response parsers', () => {
             subCode: '00H',
             data: {
               FpId: '01',
-              FpMainState: { enum: { Idle: '01H' }, value: '01H' },
+              FpMainState: { enum: { Idle: '02H' }, value: '02H' },
               FpSubStates: { value: 4, bits: { IsOnline: 4 } },
             },
           },
