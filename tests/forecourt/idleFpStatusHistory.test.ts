@@ -115,3 +115,27 @@ test('basic projection is one upsert and empty materialization is skipped withou
   assert.match(lifecycle, /resetIdleFpStatusHistory\(\)/)
   assert.match(lifecycle, /void persistJplEventOnce\([\s\S]*void enqueueJplEventProcessing\(/)
 })
+
+
+test('both pump projection upserts match the migrated composite-key schema and bind the event reference', () => {
+  const migration = readFileSync(
+    'scripts/migrations/postgres/1050_runtime_operations_and_archival.sql',
+    'utf8',
+  )
+  const table = migration.match(/CREATE TABLE IF NOT EXISTS forecourt_state \(([\s\S]*?)\n\);/)?.[1]
+  assert.ok(table, 'forecourt_state schema missing')
+  assert.match(table, /PRIMARY KEY \(station_id, fp_id\)/)
+  assert.match(table, /last_event_id UUID REFERENCES forecourt_events\(id\)/)
+  const schemaColumns = table.split('\n')
+    .map(line => line.trim().match(/^([a-z_]+)\s+[A-Z]/)?.[1])
+    .filter(Boolean)
+  const source = readFileSync('src/modules/forecourt/infrastructure/persistence.ts', 'utf8')
+  const writes = [...source.matchAll(/INSERT INTO forecourt_state\s*\(([^)]+)\)\s*VALUES\s*\((\$1,\$2,\$3,\$4,\$5,\$6,NOW\(\))\)\s*ON CONFLICT \(station_id, fp_id\)/g)]
+  assert.equal(writes.length, 2, 'both basic and generic upserts must match the schema')
+  for (const write of writes) {
+    assert.deepEqual(write[1].split(',').map(c => c.trim()), schemaColumns)
+  }
+  assert.match(source, /\[stationId, basicStatus\.fpId, basicStatus\.status, id, eventType, payload\]/)
+  assert.match(source, /\[stationId, fpId, status, id, eventType, payload\]/)
+  assert.doesNotMatch(source, /INSERT INTO forecourt_state\s*\(id,/)
+})

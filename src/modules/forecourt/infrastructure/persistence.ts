@@ -272,8 +272,8 @@ async function materializeForecourtEventState(args: {
     // a more recent event for the same pump.
     await query(
       `INSERT INTO forecourt_state
-        (id, station_id, fp_id, status, last_event_id, last_event_type, data, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+        (station_id, fp_id, status, last_event_id, last_event_type, data, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,NOW())
        ON CONFLICT (station_id, fp_id)
        DO UPDATE SET status = COALESCE(EXCLUDED.status, forecourt_state.status),
                      last_event_id = EXCLUDED.last_event_id,
@@ -284,7 +284,7 @@ async function materializeForecourtEventState(args: {
          (SELECT received_at FROM forecourt_events WHERE id = forecourt_state.last_event_id),
          '-infinity'::timestamptz
        ) <= (SELECT received_at FROM forecourt_events WHERE id = EXCLUDED.last_event_id)`,
-      [uuidv4(), stationId, basicStatus.fpId, basicStatus.status, id, eventType, payload],
+      [stationId, basicStatus.fpId, basicStatus.status, id, eventType, payload],
     )
     return
   }
@@ -306,15 +306,15 @@ async function materializeForecourtEventState(args: {
       await txQuery(
         client,
         `INSERT INTO forecourt_state
-          (id, station_id, fp_id, status, last_event_id, last_event_type, data, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+          (station_id, fp_id, status, last_event_id, last_event_type, data, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,NOW())
          ON CONFLICT (station_id, fp_id)
          DO UPDATE SET status = COALESCE(EXCLUDED.status, forecourt_state.status),
                        last_event_id = EXCLUDED.last_event_id,
                        last_event_type = EXCLUDED.last_event_type,
                        data = EXCLUDED.data,
                        updated_at = NOW()`,
-        [uuidv4(), stationId, fpId, status, id, eventType, payload],
+        [stationId, fpId, status, id, eventType, payload],
       )
     }
 
