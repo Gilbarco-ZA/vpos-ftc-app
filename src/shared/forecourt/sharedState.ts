@@ -4,6 +4,7 @@ import type { PumpStateSnapshot } from '@/src/shared/pumps/types'
 import { queryOne } from '@/src/platform/db/postgres'
 import { kvGet, kvSet } from '@/src/shared/storage/stationKv'
 import { logger } from '@/src/shared/utils/logger'
+import { isHostedAdapterState, publishHostedAdapterState, readHostedAdapterState } from './volatileAdapterState.cjs'
 
 const FORECOURT_KV_KEYS = {
   ADAPTER_STATE: 'forecourt.adapter.state',
@@ -238,10 +239,23 @@ export async function persistAdapterState(
   stationId: string,
   state: JplTcpAdapterState,
 ) {
+  const compactState = compactForecourtAdapterStateForPersistence(state)
+  if (isHostedAdapterState()) {
+    // In the hosted server this is a synchronous, bounded tmpfs publication.
+    // Never write or fall back to an older durable adapter-state row.
+    publishHostedAdapterState(
+      normalizeStationId(stationId),
+      compactState,
+      JSON.stringify([
+        fingerprintAdapterState(compactState),
+        compactState.secureMode, compactState.posId, compactState.lastReject,
+      ]),
+    )
+    return
+  }
+
   const resolvedStationId = await resolveStationId(stationId)
   if (!resolvedStationId) return
-
-  const compactState = compactForecourtAdapterStateForPersistence(state)
 
   await persistIfChanged<SharedForecourtAdapterState>({
     stationId: resolvedStationId,
@@ -253,6 +267,10 @@ export async function persistAdapterState(
 }
 
 export async function readAdapterState(stationId: string) {
+  if (isHostedAdapterState()) {
+    const snapshot = readHostedAdapterState(normalizeStationId(stationId))
+    return snapshot ? compactForecourtAdapterStateForPersistence(snapshot) : null
+  }
   try {
     const stored = await kvGet<JplTcpAdapterState>(
       normalizeStationId(stationId),

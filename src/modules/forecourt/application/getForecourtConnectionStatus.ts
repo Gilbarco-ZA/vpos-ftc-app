@@ -1,5 +1,6 @@
 import { queryOne } from '@/src/platform/db/postgres'
 import { readAdapterState } from '@/src/shared/forecourt/sharedState'
+import { isHostedAdapterState, isFreshAdapterConnection, ownsHostedAdapterState } from '@/src/shared/forecourt/volatileAdapterState.cjs'
 import { requireNonEmptyString } from '@/src/shared/utils/inputs'
 
 import { getJplTcpAdapterState } from '@/src/modules/forecourt/application/forecourtAdapters'
@@ -56,8 +57,16 @@ export async function getForecourtConnectionStatus(
   const normalizedStationId = requireNonEmptyString(stationId, 'stationId')
 
   const localAdapterState = getJplTcpAdapterState()
-  const sharedAdapterState = await readAdapterState(normalizedStationId)
-  const adapterState = selectAdapterState(localAdapterState, sharedAdapterState)
+  const hosted = isHostedAdapterState()
+  const ownsLocal = hosted && ownsHostedAdapterState(normalizedStationId)
+  const sharedAdapterState = ownsLocal ? null : await readAdapterState(normalizedStationId)
+  // The package-supervised server owns its live local adapter. Other
+  // processes use only a validated snapshot, never the old database row.
+  const adapterState: ReturnType<typeof getJplTcpAdapterState> = hosted
+    ? ownsLocal
+      ? localAdapterState
+      : sharedAdapterState ?? { connected: false, reconnectAttempts: 0 }
+    : selectAdapterState(localAdapterState, sharedAdapterState)
 
   const runtimeLastSeenAt =
     adapterState.lastMessageAt ?? adapterState.lastConnectAt ?? null
@@ -68,7 +77,9 @@ export async function getForecourtConnectionStatus(
   const lastSeenAt =
     Math.max(runtimeLastSeenAt ?? 0, persistedLastSeenAt ?? 0) || null
 
-  const connected = Boolean(adapterState.connected)
+  const connected = hosted
+    ? isFreshAdapterConnection(adapterState)
+    : Boolean(adapterState.connected)
   const reconnectAttempts = Number(adapterState.reconnectAttempts ?? 0)
 
   const ageMs = lastSeenAt == null ? null : Math.max(0, Date.now() - lastSeenAt)

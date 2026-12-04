@@ -51,6 +51,7 @@ import { getJplEventProcessingQueueDiagnostics } from '@/src/modules/forecourt/i
 import { beginJplSuspension, shutdownJplTcpAdapter } from '@/src/modules/forecourt/infrastructure/jpl/lifecycle'
 import { getPostgresSuspendDiagnostics } from '@/src/platform/db/postgres/core'
 import { getJplPersistenceQueueDiagnostics } from '@/src/modules/forecourt/infrastructure/jpl/persistence'
+import { initializeHostedAdapterState } from '@/src/shared/forecourt/volatileAdapterState.cjs'
 import { getForecourtMaterializationQueueDiagnostics } from '@/src/modules/forecourt/infrastructure/persistence'
 
 import { attachForecourtWs } from './server/forecourtWs'
@@ -314,6 +315,18 @@ async function main() {
   if (boot.stationId && boot.stationId !== stationId) {
     stationId = boot.stationId
     updateConsoleCaptureStation(stationId)
+  }
+
+  try {
+    if (initializeHostedAdapterState(stationId)) {
+      logger.info('[forecourt] volatile adapter snapshot enabled')
+    }
+  } catch (error) {
+    // Local adapter remains authoritative; cross-process readers fail closed.
+    // Never silently restore stale durable state or write flash on failure.
+    logger.warn('[forecourt] volatile adapter snapshot initialization failed', {
+      error: serializeError(error),
+    })
   }
 
   updateStartupStatus({
