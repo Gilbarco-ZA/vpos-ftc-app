@@ -2219,10 +2219,6 @@ export function startProxyFiscalSenderWorker(opts?: {
     tickRunning = true
 
     try {
-      const station = await safeAsync(
-        loadStation(stationId),
-        'proxySenderWorker.loadStation',
-      )
       const route = await getStationFiscalizationRoute(stationId)
       if (route.route === 'local_tz') {
         await upsertProcessHeartbeat({
@@ -2304,15 +2300,23 @@ export function startProxyFiscalSenderWorker(opts?: {
         limit: capacity,
       })
 
-      if (rows.length > 0) {
-        logger.info(`[${WORKER_NAME}] claimed proxy fiscalization batch`, {
-          stationId,
-          count: rows.length,
-          transactionIds: rows.map((row) => String(row.id)),
-          inFlight: inFlight.size,
-          capacity,
-        })
-      }
+      if (rows.length === 0) return
+
+      // Full station metadata is only consumed when constructing an invoice.
+      // Keep route resolution, linking window and the actual atomic claim
+      // fresh on every poll; never cache fiscal eligibility or claim results.
+      const station = await safeAsync(
+        loadStation(stationId),
+        'proxySenderWorker.loadStation',
+      )
+
+      logger.info(`[${WORKER_NAME}] claimed proxy fiscalization batch`, {
+        stationId,
+        count: rows.length,
+        transactionIds: rows.map((row) => String(row.id)),
+        inFlight: inFlight.size,
+        capacity,
+      })
 
       for (const txn of rows) {
         dispatchSend(station, txn, linkingWindowSeconds, route.country)
@@ -2326,10 +2330,6 @@ export function startProxyFiscalSenderWorker(opts?: {
     if (stopped || creditNoteTickRunning) return
     creditNoteTickRunning = true
     try {
-      const station = await safeAsync(
-        loadStation(stationId),
-        'proxySenderWorker.creditNoteTick.loadStation',
-      )
       const route = await getStationFiscalizationRoute(stationId)
       if (route.route === 'local_tz') return
 
@@ -2339,17 +2339,23 @@ export function startProxyFiscalSenderWorker(opts?: {
       if (stopped) return
       const items = await claimCreditNoteQueueItems(stationId, capacity)
 
-      if (items.length > 0) {
-        logger.info(`[${WORKER_NAME}] claimed credit note queue batch`, {
-          stationId,
-          count: items.length,
-          creditNoteIds: items.map((i) => {
-            const p =
-              typeof i.payload === 'string' ? JSON.parse(i.payload) : i.payload
-            return p?.creditNoteId
-          }),
-        })
-      }
+      if (items.length === 0) return
+
+      // No station details are needed for an empty credit-note claim.
+      const station = await safeAsync(
+        loadStation(stationId),
+        'proxySenderWorker.creditNoteTick.loadStation',
+      )
+
+      logger.info(`[${WORKER_NAME}] claimed credit note queue batch`, {
+        stationId,
+        count: items.length,
+        creditNoteIds: items.map((i) => {
+          const p =
+            typeof i.payload === 'string' ? JSON.parse(i.payload) : i.payload
+          return p?.creditNoteId
+        }),
+      })
 
       for (const item of items) {
         const p =

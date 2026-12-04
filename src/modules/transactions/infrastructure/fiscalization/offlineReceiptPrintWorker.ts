@@ -1,5 +1,5 @@
 import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
-import { queryAll } from '@/src/platform/db/postgres'
+import { queryAll, queryOne } from '@/src/platform/db/postgres'
 import { upsertProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
 import { getStationId } from '@/src/shared/utils/getStationId'
 import { logger } from '@/src/shared/utils/logger'
@@ -97,8 +97,17 @@ export function startOfflineReceiptPrintWorker(opts?: {
     let enqueued = 0
 
     try {
-      const beforeCandidates =
-        await loadConfiguredBeforeFiscalizationCandidates(stationId, batchSize)
+      // Read the current setting once per tick, without caching it. Both
+      // candidate queries still enforce auto_print_receipts in SQL, so a
+      // setting changed after this read cannot bypass their eligibility guards.
+      const settings = await queryOne<{ auto_print_receipts: boolean }>(
+        'SELECT auto_print_receipts FROM station_settings WHERE station_id = $1',
+        [stationId],
+      )
+      const autoPrintEnabled = settings?.auto_print_receipts === true
+      const beforeCandidates = autoPrintEnabled
+        ? await loadConfiguredBeforeFiscalizationCandidates(stationId, batchSize)
+        : []
       for (const candidate of beforeCandidates) {
         beforeMatched += 1
         const result = await enqueueAutoPrintFiscalReceipt({
@@ -110,10 +119,9 @@ export function startOfflineReceiptPrintWorker(opts?: {
         if (result.enqueued) enqueued += 1
       }
 
-      const recoveryCandidates = await loadOfflineRecoveryCandidates(
-        stationId,
-        batchSize,
-      )
+      const recoveryCandidates = autoPrintEnabled
+        ? await loadOfflineRecoveryCandidates(stationId, batchSize)
+        : []
       for (const candidate of recoveryCandidates) {
         if (!isOfflineProxySubmission(candidate.response_payload)) continue
         recoveryMatched += 1
