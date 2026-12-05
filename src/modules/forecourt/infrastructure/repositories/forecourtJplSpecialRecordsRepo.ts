@@ -136,10 +136,12 @@ const sql = {
       record_kind = COALESCE(EXCLUDED.record_kind, forecourt_jpl_back_office_records.record_kind),
       record_label = COALESCE(EXCLUDED.record_label, forecourt_jpl_back_office_records.record_label),
       processing_status = CASE
-        WHEN forecourt_jpl_back_office_records.processing_status IN ('processed', 'failed') THEN forecourt_jpl_back_office_records.processing_status
+        WHEN forecourt_jpl_back_office_records.processing_status IN ('processed', 'failed', 'buffered') THEN forecourt_jpl_back_office_records.processing_status
         ELSE COALESCE(EXCLUDED.processing_status, forecourt_jpl_back_office_records.processing_status)
       END,
-      replay_required = COALESCE(EXCLUDED.replay_required, forecourt_jpl_back_office_records.replay_required),
+      replay_required = CASE WHEN forecourt_jpl_back_office_records.processing_status IN ('processed', 'failed', 'buffered')
+         THEN forecourt_jpl_back_office_records.replay_required
+         ELSE COALESCE(EXCLUDED.replay_required, forecourt_jpl_back_office_records.replay_required) END,
       status = CASE
         WHEN forecourt_jpl_back_office_records.status = 'cleared' THEN forecourt_jpl_back_office_records.status
         ELSE EXCLUDED.status

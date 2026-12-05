@@ -278,6 +278,7 @@ export const pullAndClearSupervisedTransactions = async (args: {
   const currentPosId = String(cfg.jplPosId ?? '01').padStart(2, '0')
 
   for (const entry of bufferEntries) {
+    if (globalThis.__jplTcpClient !== client || client.isConnected?.() === false) return
     const fpId = Number(entry.fpId)
     const transSeqNo = Number(entry.transSeqNo)
     if (!Number.isFinite(fpId) || !Number.isFinite(transSeqNo)) continue
@@ -305,6 +306,7 @@ export const pullAndClearSupervisedTransactions = async (args: {
 
     try {
       await withReplayLock(pumpLockKey, async () => {
+        if (globalThis.__jplTcpClient !== client || client.isConnected?.() === false) return
         const lockOwnership = classifyTransactionLockOwnership({
           lockId,
           currentPosId,
@@ -655,6 +657,7 @@ export const pullAndClearSupervisedTransactions = async (args: {
         })
       })
     } catch (err) {
+      if (globalThis.__jplTcpClient !== client || client.isConnected?.() === false) return
       if (
         previousReplayStage === 'cleared' &&
         isTransactionNotFoundReject(err)
@@ -730,6 +733,7 @@ export const pullAndClearUnsupervisedTransactions = async (args: {
   const currentPosId = String(cfg.jplPosId ?? '01').padStart(2, '0')
 
   for (const entry of bufferEntries) {
+    if (globalThis.__jplTcpClient !== client || client.isConnected?.() === false) return
     const fpId = Number(entry.fpId)
     const transSeqNo = Number(entry.transSeqNo)
     if (!Number.isFinite(fpId) || !Number.isFinite(transSeqNo)) continue
@@ -760,6 +764,7 @@ export const pullAndClearUnsupervisedTransactions = async (args: {
 
     try {
       await withReplayLock(pumpLockKey, async () => {
+        if (globalThis.__jplTcpClient !== client || client.isConnected?.() === false) return
         const checkpoint =
           lockOwnership === 'owned'
             ? await forecourtJplTransactionCheckpointRepo.getByKey({
@@ -1037,6 +1042,7 @@ export const pullAndClearUnsupervisedTransactions = async (args: {
         })
       })
     } catch (err) {
+      if (globalThis.__jplTcpClient !== client || client.isConnected?.() === false) return
       if (
         previousCheckpointStage === 'cleared' &&
         isTransactionNotFoundReject(err)
@@ -1097,8 +1103,15 @@ export const reconcileTransactionBuffersOnStartup = async (args: {
   client: any
   stationId: string
   handleBufferStatusEvent: (eventType: string, payload: any) => Promise<void>
+  isSessionCurrent?: () => boolean
 }) => {
   const { client, stationId, handleBufferStatusEvent } = args
+  const current = args.isSessionCurrent ?? (() => client.isConnected?.() !== false)
+  const assertCurrent = () => {
+    if (!current()) throw new Error('JPL startup reconciliation cancelled: session ended')
+  }
+  let failed = 0
+  assertCurrent()
   const mappings = await getJplPumpMappings(stationId)
   const pumpIds = Array.from(mappings.keys()).sort((a, b) => a - b)
 
@@ -1119,6 +1132,7 @@ export const reconcileTransactionBuffersOnStartup = async (args: {
   })
 
   for (const pumpId of pumpIds) {
+    assertCurrent()
     const fpId = String(pumpId).padStart(2, '0')
 
     if (canAttemptReplay('supervised')) {
@@ -1128,12 +1142,15 @@ export const reconcileTransactionBuffersOnStartup = async (args: {
           sourceMode: 'supervised',
           fpId,
         })
+        assertCurrent()
         markReplayCapability('supervised', 'allowed')
         await handleBufferStatusEvent(
           sup.responseEventType,
           sup.response?.data ?? {},
         )
       } catch (err) {
+        assertCurrent()
+        failed += 1
         if (isAccessReject(err)) {
           markReplayCapability('supervised', 'unknown')
           logger.warn(
@@ -1158,6 +1175,7 @@ export const reconcileTransactionBuffersOnStartup = async (args: {
     }
 
     await pauseStartupReconciliation()
+    assertCurrent()
 
     if (canAttemptReplay('unsupervised')) {
       try {
@@ -1166,12 +1184,15 @@ export const reconcileTransactionBuffersOnStartup = async (args: {
           sourceMode: 'unsupervised',
           fpId,
         })
+        assertCurrent()
         markReplayCapability('unsupervised', 'allowed')
         await handleBufferStatusEvent(
           unsup.responseEventType,
           unsup.response?.data ?? {},
         )
       } catch (err) {
+        assertCurrent()
+        failed += 1
         if (isAccessReject(err)) {
           markReplayCapability('unsupervised', 'unknown')
           logger.warn(
@@ -1196,9 +1217,12 @@ export const reconcileTransactionBuffersOnStartup = async (args: {
     }
 
     await pauseStartupReconciliation()
+    assertCurrent()
   }
 
-  logger.info('[jplTcp] startup reconciliation sweep completed', {
+  logger.info('[jplTcp] startup reconciliation sweep finished', {
+    outcome: failed ? 'partial_or_failed' : 'completed',
+    failed,
     stationId,
     pumpCount: pumpIds.length,
   })

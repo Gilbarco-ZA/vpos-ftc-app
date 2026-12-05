@@ -8,6 +8,7 @@
  */
 export type TransactionStatus =
   | 'OPEN'
+  | 'RECOVERY_REVIEW'
   | 'ALLOCATED'
   | 'PENDING'
   | 'QUEUED'

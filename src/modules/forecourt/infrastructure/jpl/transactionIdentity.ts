@@ -154,6 +154,17 @@ export const resolveDomsTransactionIdentity = async (args: {
     [args.stationId, candidate],
   )
   if (exact?.id) return candidate
+  if (finishAt && finishToken) {
+    const otherMode = args.sourceMode === 'supervised' ? 'unsupervised' : 'supervised'
+    const otherIdentity = buildDomsTransactionIdentity({
+      sourceMode: otherMode, fpId: args.fpId, transSeqNo: args.transSeqNo, finishToken,
+    })
+    const held = await queryOne<{ id: string }>(
+      "SELECT id FROM transactions WHERE station_id = $1 AND doms_source_system = 'jpl' AND doms_transaction_identity = $2 AND bor_recovery_hold IS TRUE LIMIT 1",
+      [args.stationId, otherIdentity],
+    )
+    if (held?.id) throw new Error('Live source mode conflicts with held historical BOR identity; manual review required')
+  }
 
   const existing = await queryOne<ExistingIdentityRow>(
     `SELECT id, doms_transaction_identity, doms_first_seen_at::text AS doms_first_seen_at
@@ -177,6 +188,11 @@ export const resolveDomsTransactionIdentity = async (args: {
       fpId: args.fpId,
       transSeqNo: args.transSeqNo,
     })
+  // Two different, valid finish tokens identify distinct physical sales,
+  // irrespective of which incarnation was captured first.
+  if (finishAt && existingIdentity.startsWith('finish:') && existingIdentity !== candidate) {
+    return candidate
+  }
   if (
     shouldStartNewDomsSequenceIncarnation({
       existingFirstSeenAt: existing.doms_first_seen_at,

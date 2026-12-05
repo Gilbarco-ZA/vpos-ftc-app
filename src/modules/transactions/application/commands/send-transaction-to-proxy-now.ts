@@ -1,3 +1,4 @@
+import { getTransactionDetails } from '../queries/get-transaction-details'
 import { getPrintJobStatus } from '@/src/modules/printing/application/getPrintJobStatus'
 
 import {
@@ -15,6 +16,10 @@ function isPrinterUnavailable(lastError: string | null | undefined) {
 export async function sendTransactionToProxyNowCommand(
   input: Parameters<typeof sendTransactionToProxyNow>[0],
 ) {
+  const existing = await getTransactionDetails(input.stationId, input.transactionId)
+  if (String((existing as any)?.status ?? '').toUpperCase() === 'RECOVERY_REVIEW') {
+    throw new Error('Recovered transaction requires fiscal reconciliation before submission or printing')
+  }
   if (await requiresPreFiscalizationReceiptPrint(input.stationId)) {
     const print = await enqueueAutoPrintFiscalReceipt({
       stationId: input.stationId,

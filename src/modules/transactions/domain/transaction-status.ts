@@ -1,5 +1,6 @@
 export const TRANSACTION_STATUSES = [
   'OPEN',
+  'RECOVERY_REVIEW',
   'ALLOCATED',
   'PENDING',
   'QUEUED',
