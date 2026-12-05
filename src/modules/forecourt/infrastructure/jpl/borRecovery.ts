@@ -187,7 +187,7 @@ export async function runBorRecoveryBatch(input: { stationId: string; canContinu
   const keys = await queryAll<InboxKey>(
     "SELECT bor_seq_no, source_hash FROM forecourt_jpl_back_office_records " +
     "WHERE station_id = $1 AND bor_format_id IN ('05','05H') AND processing_status IN ('pending','buffered') " +
-    "AND (next_process_at IS NULL OR next_process_at <= NOW()) ORDER BY collected_at, bor_seq_no, source_hash LIMIT $2",
+    "AND (next_process_at IS NULL OR next_process_at <= NOW()) ORDER BY CASE WHEN processing_status = 'pending' THEN 0 ELSE 1 END, collected_at, bor_seq_no, source_hash LIMIT $2",
     [stationId, limit],
   )
   let processed = 0
@@ -203,7 +203,7 @@ export async function runBorRecoveryBatch(input: { stationId: string; canContinu
           [stationId, key.bor_seq_no, key.source_hash],
         )
         const row = claimed.rows[0]
-        if (!row) return false
+        if (!row || !canContinue()) return false
         let sales: BorFuelSale[]
         try {
           sales = parseBorFuelXml(row.bor_data ?? '')
@@ -219,11 +219,13 @@ export async function runBorRecoveryBatch(input: { stationId: string; canContinu
         let deferred = false
         let conflict = false
         for (const sale of sales) {
+          if (!canContinue()) throw new Error('BOR reconciliation suspended before commit')
           const result = await reconcileSale(client, stationId, sale, mappings, station.timezone, policy)
           await saveEvidence(client, stationId, key, sale, result)
           deferred ||= result.outcome === 'review' || result.outcome === 'mapping_required'
           conflict ||= result.outcome === 'conflict'
         }
+        if (!canContinue()) throw new Error('BOR reconciliation suspended before commit')
         const status = conflict ? 'failed' : deferred ? 'buffered' : 'processed'
         await txQuery(client,
           "UPDATE forecourt_jpl_back_office_records SET processing_status = $4, replay_required = $4 <> 'processed', " +

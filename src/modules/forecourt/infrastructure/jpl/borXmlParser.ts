@@ -68,10 +68,10 @@ export function parseBorFuelXml(xml: string): BorFuelSale[] {
   }
   const errors: string[] = []
   const doc = new DOMParser({
-    errorHandler: (_level: string, message: string) => {
-      // xmldom 0.9 emits a compatibility warning for the 0.8 callback.
-      if (message === 'The `errorHandler` option has been deprecated, use `onError` instead!') return
-      errors.push('parse issue')
+    errorHandler: {
+      warning: () => errors.push('warning'),
+      error: () => errors.push('error'),
+      fatalError: () => errors.push('fatal'),
     },
   }).parseFromString(xml, 'text/xml')
   const root = doc.documentElement

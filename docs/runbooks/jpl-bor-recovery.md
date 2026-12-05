@@ -80,3 +80,14 @@ clear from an old checkpoint. Old session event jobs are invalidated before
 they can initiate work on the replacement connection. The source for the
 deployed JPL 1.1.16 package was not available in the older GitHub 1.1.6 tree;
 no library downgrade or dependency change is included.
+
+## Integration qualification pass
+
+The repository uses Azure Pipelines (`azure-pipelines.yml`), not GitHub Actions.
+Run `npm ci` with the authorized private feed, then `npm run typecheck`,
+`npm run test:jpl-integrity`, `npm run test:ci` and `npm run build`.
+The parser now targets the pinned xmldom 0.8 error-handler interface; repeat
+backup replay with that exact version. Pending records take precedence over
+previously deferred records; a session invalidation before commit rolls back
+the current recovery record. Reapplying migration 1452 recreates the hold check.
+No production package is authorized by these changes alone.

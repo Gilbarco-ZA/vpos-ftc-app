@@ -59,6 +59,7 @@ BEGIN
 END $$;
 
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS bor_recovery_hold BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE transactions DROP CONSTRAINT IF EXISTS transactions_bor_recovery_hold_check;
 ALTER TABLE transactions ADD CONSTRAINT transactions_bor_recovery_hold_check
   CHECK (NOT bor_recovery_hold OR (
     status = 'RECOVERY_REVIEW'
