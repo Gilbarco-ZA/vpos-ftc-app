@@ -1788,6 +1788,7 @@ const pollJplLiveState = async (args: {
         await enqueueJplEventProcessing(
           bufferStatus.responseEventType,
           bufferPayload,
+          () => isCurrentSession(client),
         )
       } catch (error) {
         logger.debug('[jplTcp] fallback transaction-buffer poll failed', {
@@ -1847,11 +1848,13 @@ const dispatchMultiMessage = async (
   stationId: string,
   eventType: string,
   payload: any,
+  client: JplClient,
 ) => {
   const entries = unwrapMultiMessage(eventType, payload)
   if (!entries?.length) return false
 
   for (const entry of entries) {
+    if (!isCurrentSession(client)) return true
     const nestedEventType = String(entry?.__eventType ?? '')
       .trim()
       .replace(/_$/, '')
@@ -1882,7 +1885,7 @@ const dispatchMultiMessage = async (
       }),
     )
 
-    await handleJplEvent(nestedEventType, nestedPayload)
+    await handleJplEvent(nestedEventType, nestedPayload, () => isCurrentSession(client))
   }
 
   return true
@@ -1974,7 +1977,11 @@ export const shutdownJplTcpAdapter = (): Promise<void> => {
       const pendingTeardown = globalThis.__jplTcpTeardownPromise
       if (pendingTeardown) await pendingTeardown
       // No new BOR work starts after suspension; finish the currently claimed record.
-      if (globalThis.__jplBorRecoveryInFlight) await globalThis.__jplBorRecoveryInFlight
+      await Promise.all([
+        globalThis.__jplBorRecoveryInFlight,
+        globalThis.__jplBorDrainInFlight,
+        globalThis.__jplServiceDrainInFlight,
+      ])
 
       const lease = globalThis.__jplPosSessionLease
       if (lease) {
@@ -2206,6 +2213,7 @@ const attachJplProtocolListeners = (args: {
   }
 
   const persistAndHandle = (eventType: string, data: any) => {
+    if (!isCurrentSession(client)) return
     const messageName = String(eventType)
       .replace(/_[0-9A-F]{2}H$/i, '')
       .replace(/_$/, '')
@@ -2241,7 +2249,7 @@ const attachJplProtocolListeners = (args: {
       }),
     )
 
-    void enqueueJplEventProcessing(eventType, data).catch(() => {
+    void enqueueJplEventProcessing(eventType, data, () => isCurrentSession(client)).catch(() => {
       // Queue owns structured failure logging.
     })
   }
@@ -2434,6 +2442,14 @@ const startJplTcpAdapterInternal = async () => {
     stationId,
     posId: bootstrap.posId,
     ownerId: posSessionOwnerId,
+  }).catch((error) => {
+    syncAdapterState(stationId, {
+      connected: false, loggedOn: false,
+      reconnectAttempts: (getJplAdapterState().reconnectAttempts || 0) + 1,
+      lastError: 'Unable to acquire JPL session lease',
+    })
+    scheduleReconnect(stationId, 'pos_session_lease_unavailable')
+    throw error
   })
   if (!posSessionLease) {
     const error = new Error(
@@ -2581,9 +2597,10 @@ const startJplTcpAdapterInternal = async () => {
       }
       const requestEnvelope = prepareJplOutboundMessage(message ?? {})
       const reqName = String(requestEnvelope?.name ?? 'unknown')
-      if (['clear_BackOfficeRecord_req', 'clear_FcServiceMsg_req'].includes(reqName) &&
-          !authorizedSpecialRecordClears.delete(message)) {
-        throw new Error('Manual special-record clear blocked: use the durable collector')
+      if (['clear_BackOfficeRecord_req', 'clear_FcServiceMsg_req'].includes(reqName)) {
+        if (!authorizedSpecialRecordClears.delete(message) || !isCurrentSession(client)) {
+          throw new Error('Special-record clear blocked: durable collector and current session required')
+        }
       }
       const reqSubCode = String(requestEnvelope?.subCode ?? '').trim()
       const reqEvent = reqSubCode ? `${reqName}_${reqSubCode}` : reqName
@@ -2732,6 +2749,7 @@ const startJplTcpAdapterInternal = async () => {
   }
 
   const busUnsubscribe = bus.onEvent((evt: any) => {
+    if (disconnected || !client.isConnected()) return
     const eventType = eventTypeFromDomainEvent(evt)
     const payload = evt?.payload ?? {}
 
@@ -2757,7 +2775,7 @@ const startJplTcpAdapterInternal = async () => {
       logger.error('[jplTcp] persist error', { error: serializeError(err) }),
     )
 
-    void enqueueJplEventProcessing(eventType, payload).catch(() => {
+    void enqueueJplEventProcessing(eventType, payload, () => isCurrentSession(client)).catch(() => {
       // Queue owns structured failure logging.
     })
   })
@@ -2775,10 +2793,23 @@ const startJplTcpAdapterInternal = async () => {
   }
 
   const onMessage = (msg: any) => {
-    const inbound = normalizeJplInboundEnvelope(msg)
+    if (disconnected || !client.isConnected()) return
+    let inbound: ReturnType<typeof normalizeJplInboundEnvelope>
+    try {
+      inbound = normalizeJplInboundEnvelope(msg)
+    } catch (error) {
+      logger.warn('[jplTcp] invalid inbound message ignored', { stationId, error: serializeError(error) })
+      return
+    }
     const name = String(inbound?.name ?? '').trim()
     const subCode = String(inbound?.subCode ?? '').trim()
     if (!name) return
+    // Any valid incoming envelope proves physical liveness, including
+    // unsolicited families the application does not materialize.
+    markMessageSeen(stationId, {
+      lastHeartbeatAt: name === 'heartbeat' ? nowMs() : undefined,
+      lastCorrelationId: inbound?.correlationId ?? undefined,
+    })
 
     if (
       inbound?.solicited === false &&
@@ -2789,10 +2820,6 @@ const startJplTcpAdapterInternal = async () => {
     }
 
     const payload = inbound?.data ?? {}
-    markMessageSeen(stationId, {
-      lastHeartbeatAt: name === 'heartbeat' ? nowMs() : undefined,
-      lastCorrelationId: inbound?.correlationId ?? undefined,
-    })
 
     // The vendor client emits MultiMessage inner envelopes through `message`
     // before emitting the wrapper. Processing both would persist and handle
@@ -2876,7 +2903,7 @@ const startJplTcpAdapterInternal = async () => {
         error: serializeError(err),
       })
     })
-    void enqueueJplEventProcessing(eventType, payload).catch(() => {
+    void enqueueJplEventProcessing(eventType, payload, () => isCurrentSession(client)).catch(() => {
       // Queue owns structured failure logging.
     })
   }
@@ -3070,7 +3097,7 @@ const startJplTcpAdapterInternal = async () => {
             error: serializeError(error),
           })
         })
-        if (isCurrentSession(client)) await handleJplEvent(eventType, payload)
+        if (isCurrentSession(client)) await handleJplEvent(eventType, payload, () => isCurrentSession(client))
       },
     })
   } catch (err) {
@@ -3183,6 +3210,7 @@ export const sendJplTcpCommand = async (action: string, payload: any) => {
           responseStationId,
           subCode ? `${name}_${subCode}` : name,
           inbound?.data ?? {},
+          client,
         )
       ) {
         return inbound

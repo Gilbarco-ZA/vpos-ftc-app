@@ -24,7 +24,6 @@ import { runSingleFlight } from '@/src/modules/forecourt/infrastructure/jpl/sing
 import {
   requestTransactionBufferStatusWithFallback,
   transactionBufferContains,
-  verifyTransactionAbsentFromBuffer,
 } from '@/src/modules/forecourt/infrastructure/jpl/transactionBufferStatus'
 import {
   buildTransactionPumpLockKey,
@@ -61,6 +60,7 @@ export type JplTransactionRecoveryAction = {
     | 'skipped_no_clear_payload'
     | 'skipped_dry_run'
     | 'skipped_in_flight'
+    | 'deferred_live_reread'
     | 'blocked_foreign_lock'
     | 'clear_succeeded'
     | 'clear_failed'
@@ -267,7 +267,7 @@ export const runJplTransactionRecoverySweep = async (
       })
 
       let rowsScanned = 0
-      let retriesAttempted = 0
+      const retriesAttempted = 0
       let clearSuccessCount = 0
       let blockedCount = 0
       let failedCount = 0
@@ -388,6 +388,13 @@ export const runJplTransactionRecoverySweep = async (
                   transSeqNo: seq4,
                 })
               ) {
+                if (!row.normalized_transaction_id) {
+                  blockedCount += 1
+                  actions.push({ sourceMode: row.source_mode, fpId, transSeqNo,
+                    lifecycleStage: row.lifecycle_stage, action: 'deferred_live_reread',
+                    error: 'Controller pointer absent without durable normalized owner; reconcile BOR evidence.' })
+                  return
+                }
                 await completeCheckpointAsCleared({ row, posId })
                 clearSuccessCount += 1
                 globalThis.__jplSeenTransactions?.add(key)
@@ -404,40 +411,20 @@ export const runJplTransactionRecoverySweep = async (
                 return
               }
 
-              retriesAttempted += 1
-              await forecourtJplTransactionCheckpointRepo.upsert({
-                stationId,
-                sourceMode: row.source_mode,
-                fpId,
-                transSeqNo,
-                lifecycleStage: 'clear_requested',
-                lockId: row.lock_id ?? posId,
-                ownerPosId: posId,
-                blockedByForeignPos: false,
-                clearAttemptsIncrement: 1,
-                lastAttemptAt: new Date().toISOString(),
-                clearPayloadJson: request.data,
-                lastError: null,
-              })
-
-              await input.client.request(request)
-              await verifyTransactionAbsentFromBuffer({
-                client: input.client,
-                sourceMode: row.source_mode,
-                fpId: fpId2,
-                transSeqNo: seq4,
-              })
-              await completeCheckpointAsCleared({ row, posId })
-              clearSuccessCount += 1
-              globalThis.__jplSeenTransactions?.add(key)
+              // A present FP/DEC4 sequence can be a newer physical sale. Do
+              // not clear using a historical checkpoint payload. The normal
+              // buffer replay path will read, resolve identity, persist, then
+              // clear the actual current transaction.
+              blockedCount += 1
               actions.push({
                 sourceMode: row.source_mode,
                 fpId,
                 transSeqNo,
-                lifecycleStage: 'cleared',
-                action: 'clear_succeeded',
+                lifecycleStage: row.lifecycle_stage,
+                action: 'deferred_live_reread',
                 lockId: row.lock_id,
                 ownerPosId: posId,
+                error: 'Present buffer pointer requires fresh live read and capture before clear.',
               })
             })
           } catch (error) {

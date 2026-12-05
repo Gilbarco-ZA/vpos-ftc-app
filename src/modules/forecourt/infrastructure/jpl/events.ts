@@ -407,10 +407,13 @@ const parseJsonIfString = (payload: any) => {
   }
 }
 
-export const handleJplEvent = async (eventType: string, payload: any) => {
+export const handleJplEvent = async (
+  eventType: string, payload: any, isSessionCurrent?: () => boolean,
+) => {
+  if (isSessionCurrent && !isSessionCurrent()) return
   logger.debug('[jplTcp]', { eventType, payload: JSON.stringify(payload) })
   const stationId = await resolveStationId()
-  if (!stationId) return
+  if (!stationId || (isSessionCurrent && !isSessionCurrent())) return
 
   let parsedPayload = parseJsonIfString(payload)
   if (
@@ -438,7 +441,7 @@ export const handleJplEvent = async (eventType: string, payload: any) => {
       const nestedEventType = String(m.__eventType ?? '').trim()
       const nestedPayload = m.payload ?? m.data ?? {}
       if (nestedEventType) {
-        await handleJplEvent(nestedEventType.replace(/_$/, ''), nestedPayload)
+        await handleJplEvent(nestedEventType.replace(/_$/, ''), nestedPayload, isSessionCurrent)
       }
     }
     return
@@ -462,6 +465,7 @@ export const handleJplEvent = async (eventType: string, payload: any) => {
 
   const normalization = normalizeForecourtEvent(eventType, parsedPayload)
   const mappings = await getJplPumpMappings(stationId)
+  if (isSessionCurrent && !isSessionCurrent()) return
 
   if (normalization.pumpStatus) {
     await handleNormalizedPumpStatus(
@@ -587,7 +591,7 @@ export const handleJplEvent = async (eventType: string, payload: any) => {
       return ready
     })
 
-    if (!replayableEntries.length) return
+    if (!replayableEntries.length || (isSessionCurrent && !isSessionCurrent())) return
 
     if (bufMode === 'supervised') {
       await pullAndClearSupervisedTransactions({
@@ -606,7 +610,7 @@ export const handleJplEvent = async (eventType: string, payload: any) => {
     return
   }
 
-  if (!(isSupTx || isUnsupTx)) return
+  if (!(isSupTx || isUnsupTx) || (isSessionCurrent && !isSessionCurrent())) return
   await handleNormalizedTransactions(
     stationId,
     mappings,
@@ -618,6 +622,7 @@ type JplEventProcessingJob = {
   eventType: string
   payload: any
   queuedAt: number
+  isSessionCurrent?: () => boolean
   resolve: () => void
   reject: (error: unknown) => void
 }
@@ -681,7 +686,7 @@ const drainJplEventProcessingQueue = () => {
     const job = queue.pending.shift()!
     queue.active += 1
 
-    void handleJplEvent(job.eventType, job.payload)
+    void handleJplEvent(job.eventType, job.payload, job.isSessionCurrent)
       .then(() => {
         queue.completed += 1
         job.resolve()
@@ -713,6 +718,7 @@ const drainJplEventProcessingQueue = () => {
 export const enqueueJplEventProcessing = (
   eventType: string,
   payload: any,
+  isSessionCurrent?: () => boolean,
 ): Promise<void> => {
   const queue = getJplEventProcessingQueue()
   queue.enqueued += 1
@@ -722,6 +728,7 @@ export const enqueueJplEventProcessing = (
       eventType,
       payload,
       queuedAt: Date.now(),
+      isSessionCurrent,
       resolve,
       reject,
     })

@@ -20,16 +20,17 @@ export type BorFuelSale = {
   errorText: string
 }
 
-const children = (node: Element) =>
-  Array.from(node.childNodes).filter((child): child is Element => child.nodeType === 1)
+type XmlElement = NonNullable<ReturnType<DOMParser['parseFromString']>['documentElement']>
+const children = (node: XmlElement) =>
+  Array.from(node.childNodes).filter((child): child is XmlElement => child.nodeType === 1)
 
-const attr = (node: Element, name: string) => String(node.getAttribute(name) ?? '').trim()
-const required = (node: Element, name: string) => {
+const attr = (node: XmlElement, name: string) => String(node.getAttribute(name) ?? '').trim()
+const required = (node: XmlElement, name: string) => {
   const value = attr(node, name)
   if (!value || value.length > 128) throw new Error('Missing or oversized BOR attribute: ' + name)
   return value
 }
-const integer = (node: Element, name: string, max: number, min = 1) => {
+const integer = (node: XmlElement, name: string, max: number, min = 1) => {
   const value = required(node, name)
   const n = Number(value)
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(n) || n < min || n > max) {
@@ -37,14 +38,14 @@ const integer = (node: Element, name: string, max: number, min = 1) => {
   }
   return n
 }
-const decimal = (node: Element, name: string, whole: number, fraction: number) => {
+const decimal = (node: XmlElement, name: string, whole: number, fraction: number) => {
   const value = required(node, name)
   if (!new RegExp('^\\d{1,' + whole + '}(?:\\.\\d{1,' + fraction + '})?$').test(value)) {
     throw new Error('Invalid BOR decimal: ' + name)
   }
   return value
 }
-const timestamp = (node: Element) => {
+const timestamp = (node: XmlElement) => {
   const date = required(node, 'finish_date')
   const time = required(node, 'finish_time')
   const local = date + 'T' + time
@@ -67,10 +68,10 @@ export function parseBorFuelXml(xml: string): BorFuelSale[] {
   }
   const errors: string[] = []
   const doc = new DOMParser({
-    errorHandler: {
-      warning: () => errors.push('warning'),
-      error: () => errors.push('error'),
-      fatalError: () => errors.push('fatal'),
+    errorHandler: (_level: string, message: string) => {
+      // xmldom 0.9 emits a compatibility warning for the 0.8 callback.
+      if (message === 'The `errorHandler` option has been deprecated, use `onError` instead!') return
+      errors.push('parse issue')
     },
   }).parseFromString(xml, 'text/xml')
   const root = doc.documentElement

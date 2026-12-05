@@ -60,3 +60,23 @@ fiscalized transactions. No raw site backup, customer data or credentials belong
 in Git. Full database migration, application CI and busy CPB539 acceptance
 remain release gates. Do not deploy an older application onto recovered rows
 without checking rollback compatibility with the new status.
+
+## Recovery evidence and scope
+
+Read-only replay of the exact committed XML parser against the site backup
+(with xmldom 0.9.8 available in the isolated test environment) parsed 8,848
+records and reproduced 8,765 matches, 83 missing sales, zero discrepancies
+among exact matches. Missing values total 215,630.10 in currency units and
+948.07 L. Four unmatched sales report a fuelling-data error and require review;
+79 error-free candidates pass price/volume rounding checks. The application
+lockfile pins xmldom 0.8.11; run full CI with the pinned dependencies before use.
+The parser checks controller structure, required fields, strict decimals and
+calendar dates and forbids DTD/entity declarations. This replay was read-only,
+not a database migration or end-to-end ingestion test.
+
+Existing transaction recovery sweeps now defer any still-present FP/sequence
+pointer to a fresh live transaction read, rather than issuing a destructive
+clear from an old checkpoint. Old session event jobs are invalidated before
+they can initiate work on the replacement connection. The source for the
+deployed JPL 1.1.16 package was not available in the older GitHub 1.1.6 tree;
+no library downgrade or dependency change is included.

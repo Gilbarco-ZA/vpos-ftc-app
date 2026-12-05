@@ -103,7 +103,10 @@ export const createJplSolicitedRequestGate = (args: {
         const job = queue.shift()!
         active += 1
         void Promise.resolve()
-          .then(job.task)
+          .then(() => {
+            if (cancelled) throw cancelled
+            return job.task()
+          })
           .then(job.resolve, job.reject)
           .finally(() => {
             active = Math.max(0, active - 1)

@@ -28,3 +28,12 @@ test('special record drains stop after persistence or clear-attempt failure', ()
 test('bootstrap checks physical session before publishing online', () => {
   assert.match(source, /if \(disconnected \|\| !client\.isConnected\(\) \|\| globalThis\.__jplTcpShuttingDown\) \{\n    onConnectionLost\('bootstrap_session_invalid'\)\n    return\n  \}\n  clearReconnectTimer\(\)/)
 })
+
+test('gate cancels a job dequeued but not yet dispatched', async () => {
+  const gate = createJplSolicitedRequestGate({ client: {} })
+  let ran = false
+  const request = gate.run(async () => { ran = true })
+  gate.cancel(new Error('session ended'))
+  await assert.rejects(request, /session ended/)
+  assert.equal(ran, false)
+})

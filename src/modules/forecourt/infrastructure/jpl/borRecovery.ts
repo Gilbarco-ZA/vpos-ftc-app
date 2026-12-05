@@ -56,7 +56,7 @@ async function reconcileSale(
   }>(client, "SELECT id, doms_transaction_identity, (doms_transaction_identity = ANY($4::text[])) AS exact, " +
     "(total_amount = $5::numeric AND volume = $6::numeric) AS same_values, deleted_at, bor_recovery_hold " +
     "FROM transactions WHERE station_id = $1 AND doms_source_system = 'jpl' " +
-    "AND doms_fp_id = $2 AND doms_trans_seq_no = $3 FOR UPDATE",
+    "AND doms_fp_id = $2 AND doms_trans_seq_no = $3",
     [stationId, sale.fpId, sale.sequence, identities, sale.amount, sale.volume])
   const exact = candidates.rows.filter((row) => row.exact)
   if (exact.length) {
@@ -72,14 +72,22 @@ async function reconcileSale(
   // Always stage missing sales. Materializing the canonical transaction is
   // explicitly enabled only after station identity and service modes are
   // confirmed; till_type=PSS alone does not establish the supervision mode.
+  if (sale.errorText.toLowerCase() !== 'no error') {
+    return { outcome: 'conflict', reason: 'BOR contains a fuelling error or missing error status; manual review required' }
+  }
   if (!policy.importEnabled || !policy.systemNumber || !policy.controllerStationId) {
     return { outcome: 'review', reason: 'Missing sale; canonical import requires explicit controller identity and enablement' }
   }
   if (policy.systemNumber !== sale.systemNumber || policy.controllerStationId !== sale.controllerStationId) {
     return { outcome: 'conflict', reason: 'BOR controller identity differs from configured identity' }
   }
-  if (sale.errorText.toLowerCase() !== 'no error') {
-    return { outcome: 'conflict', reason: 'BOR contains a fuelling error or missing error status; manual review required' }
+  const amount = Number(sale.amount)
+  const volume = Number(sale.volume)
+  const price = Number(sale.unitPrice)
+  const volumeDecimals = sale.volume.split('.')[1]?.length ?? 0
+  const roundingAllowance = price * 0.5 * Math.pow(10, -volumeDecimals) + 0.02
+  if (Math.abs(amount - volume * price) > roundingAllowance + 1e-8) {
+    return { outcome: 'conflict', reason: 'Amount is inconsistent with recorded unit price and volume precision' }
   }
   const mode = resolveMode(sale, policy)
   if (!mode || !timezone || !isValidIanaTimezone(timezone)) {
@@ -169,7 +177,8 @@ async function saveEvidence(client: PoolClient, stationId: string, key: InboxKey
 // per raw record. Crashes before COMMIT leave the input eligible for replay.
 export async function runBorRecoveryBatch(input: { stationId: string; canContinue: () => boolean; limit?: number }) {
   const { stationId, canContinue } = input
-  const limit = Math.max(1, Math.min(50, input.limit ?? 25))
+  const requestedLimit = Number(input.limit ?? 25)
+  const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(50, Math.trunc(requestedLimit))) : 25
   const policy = readPolicy()
   if (!canContinue()) return 0
   const station = await queryOne<{ timezone: string | null }>('SELECT timezone FROM fuel_stations WHERE id = $1', [stationId])
