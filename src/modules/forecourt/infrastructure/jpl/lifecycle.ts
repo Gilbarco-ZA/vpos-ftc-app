@@ -165,6 +165,12 @@ const hasForecourtPersistencePressure = () => {
 
 const isEnabled = () => getForecourtRuntimeConfig().mode === 'jpl_tcp'
 
+// A physical session is never interchangeable with a replacement session.
+const isCurrentSession = (client: JplClient) =>
+  globalThis.__jplTcpClient === client &&
+  !globalThis.__jplTcpShuttingDown &&
+  client.isConnected()
+
 const ALL_TANK_DATA_ITEM_IDS = [
   '01',
   '02',
@@ -1348,6 +1354,7 @@ const drainFcServiceMessages = async (client: JplClient, stationId: string) => {
 
   globalThis.__jplServiceDrainInFlight = (async () => {
     for (let i = 0; i < 10; i += 1) {
+      if (!isCurrentSession(client)) break
       let response: any
       try {
         response = await (client as any).request({
@@ -1388,6 +1395,7 @@ const drainFcServiceMessages = async (client: JplClient, stationId: string) => {
           seqNo,
           error: serializeError(error),
         })
+        break
       }
 
       try {
@@ -1400,8 +1408,10 @@ const drainFcServiceMessages = async (client: JplClient, stationId: string) => {
           seqNo,
           error: serializeError(error),
         })
+        break
       }
 
+      if (!isCurrentSession(client)) break
       try {
         await (client as any).request({
           name: 'clear_FcServiceMsg_req',
@@ -1450,6 +1460,7 @@ const drainBackOfficeRecords = async (client: JplClient, stationId: string) => {
 
   globalThis.__jplBorDrainInFlight = (async () => {
     for (let i = 0; i < 10; i += 1) {
+      if (!isCurrentSession(client)) break
       let result: any
       try {
         result = await requestBackOfficeRecord(client, stationId)
@@ -1468,6 +1479,7 @@ const drainBackOfficeRecords = async (client: JplClient, stationId: string) => {
         subCode: String(result?.usedSubCode ?? '00H'),
         payload,
       })
+      if (!isCurrentSession(client)) break
       if (isEmptyDomsBackOfficeRecord(record)) {
         break
       }
@@ -1493,6 +1505,7 @@ const drainBackOfficeRecords = async (client: JplClient, stationId: string) => {
           seqNo: record.seqNo,
           error: serializeError(error),
         })
+        break
       }
 
       try {
@@ -1505,10 +1518,12 @@ const drainBackOfficeRecords = async (client: JplClient, stationId: string) => {
           seqNo: record.seqNo,
           error: serializeError(error),
         })
+        break
       }
 
+      if (!isCurrentSession(client)) break
       try {
-        await (client as any).request({
+        const clearResponse = await (client as any).request({
           name: 'clear_BackOfficeRecord_req',
           subCode: '00H',
           data: { BorSeqNo: String(record.seqNo) },
@@ -1523,6 +1538,20 @@ const drainBackOfficeRecords = async (client: JplClient, stationId: string) => {
             seqNo: record.seqNo,
             error: serializeError(error),
           })
+          break
+        }
+        // Never replay an ambiguous clear. The next invocation reads the head again.
+        const flags = normalizeJplInboundEnvelope(clearResponse)?.data?.BorBufferStatus
+        if (flags?.bits?.BufferNotEmpty === false) break
+        if (i === 9 && isCurrentSession(client)) {
+          const timer = setTimeout(() => {
+            if (isCurrentSession(client)) {
+              void drainBackOfficeRecords(client, stationId).catch((error) =>
+                logger.warn('[jplTcp] BOR continuation failed', { stationId, error: serializeError(error) }),
+              )
+            }
+          }, 250)
+          timer.unref?.()
         }
       } catch (error) {
         try {
@@ -1559,6 +1588,9 @@ const runStartupSnapshot = async (client: JplClient, stationId: string) => {
   ]
 
   for (const request of requests) {
+    if (!client.isConnected() || globalThis.__jplTcpShuttingDown) {
+      throw new Error('JPL session lost during startup snapshot')
+    }
     try {
       const response = normalizeJplInboundEnvelope(
         await (client as any).request(request),
@@ -1608,6 +1640,13 @@ const pollJplLiveState = async (args: {
       return
     }
 
+    // Poll BOR independently of status-change notifications; a full/unchanged
+    // controller buffer need not emit another transition. Read the head afresh.
+    if (isCurrentSession(client)) {
+      void drainBackOfficeRecords(client, stationId).catch((error) =>
+        logger.warn('[jplTcp] periodic BOR collection failed', { stationId, error: serializeError(error) }),
+      )
+    }
     const fpIds = await resolvePollFpIds(stationId)
     const staleAfterMs = boundedEnvInt(
       'VPOS_JPL_BUFFER_STALE_MS',
@@ -1946,11 +1985,20 @@ const scheduleReconnect = (stationId: string, reason: string) => {
 
   globalThis.__jplTcpReconnectTimer = setTimeout(() => {
     globalThis.__jplTcpReconnectTimer = undefined
-    void startJplTcpAdapter().catch((err) => {
+    // A reconnect timer may fire before the failed startup has unwound.
+    // Wait for it, then initiate a fresh physical session, not the old promise.
+    void (async () => {
+      const starting = globalThis.__jplTcpStartPromise
+      if (starting) await starting.catch(() => undefined)
+      await startJplTcpAdapter()
+    })().catch((err) => {
       logger.error('[jplTcp] scheduled reconnect failed', {
         stationId,
         error: serializeError(err),
       })
+      if (!globalThis.__jplTcpClient && !globalThis.__jplTcpShuttingDown) {
+        scheduleReconnect(stationId, 'reconnect_failed')
+      }
     })
   }, delay)
   globalThis.__jplTcpReconnectTimer.unref?.()
@@ -2434,6 +2482,7 @@ const startJplTcpAdapterInternal = async () => {
   const onConnectionLost = (reason: string, error?: unknown) => {
     if (disconnected) return
     disconnected = true
+    requestGate.cancel(new Error('JPL session disconnected'))
 
     const teardown = markDisconnected({
       stationId,
@@ -2481,6 +2530,9 @@ const startJplTcpAdapterInternal = async () => {
 
   ;(client as any).request = async (message: any, ...rest: any[]) =>
     await requestGate.run(async () => {
+      if (disconnected || !client.isConnected()) {
+        throw new Error('JPL session is no longer connected')
+      }
       const requestEnvelope = prepareJplOutboundMessage(message ?? {})
       const reqName = String(requestEnvelope?.name ?? 'unknown')
       const reqSubCode = String(requestEnvelope?.subCode ?? '').trim()
@@ -2512,6 +2564,9 @@ const startJplTcpAdapterInternal = async () => {
         })
 
         const response = normalizeJplInboundEnvelope(await pendingResponse)
+        if (disconnected || !client.isConnected()) {
+          throw new Error('JPL session ended before response processing')
+        }
         const respName = String(response?.name ?? `${reqName}_resp`)
         const respSubCode = String(response?.subCode ?? '').trim()
         const respEvent = respSubCode ? `${respName}_${respSubCode}` : respName
@@ -2845,6 +2900,9 @@ const startJplTcpAdapterInternal = async () => {
     if (bootstrap.bootstrapSnapshotEnabled) {
       await runStartupSnapshot(client, stationId)
     }
+    if (disconnected || !client.isConnected() || globalThis.__jplTcpShuttingDown) {
+      throw new Error('JPL session lost or suspended during bootstrap')
+    }
     pushForecourtLiveEvent('jpl.info', { action: 'logon:ok', stationId })
     writeJplTrafficLog(stationId, 'info', 'logon:ok', {
       accessCode: activeAccessCode,
@@ -2874,6 +2932,10 @@ const startJplTcpAdapterInternal = async () => {
     return
   }
 
+  if (disconnected || !client.isConnected() || globalThis.__jplTcpShuttingDown) {
+    onConnectionLost('bootstrap_session_invalid')
+    return
+  }
   clearReconnectTimer()
 
   const st = getJplAdapterState()
@@ -2926,6 +2988,13 @@ const startJplTcpAdapterInternal = async () => {
   attachProcessHandlers()
   globalThis.__jplPumpMappingsCache = undefined
 
+  // Bootstrap FcStatus may have arrived before the active client was installed.
+  if (isCurrentSession(client)) {
+    void drainBackOfficeRecords(client, stationId).catch((error) =>
+      logger.warn('[jplTcp] initial BOR collection failed', { stationId, error: serializeError(error) }),
+    )
+  }
+
   logger.info('[jplTcp] adapter connected', {
     host: cfg.jplHost,
     port: cfg.jplPort,
@@ -2935,7 +3004,9 @@ const startJplTcpAdapterInternal = async () => {
     await reconcileTransactionBuffersOnStartup({
       client,
       stationId,
+      isSessionCurrent: () => isCurrentSession(client),
       handleBufferStatusEvent: async (eventType, payload) => {
+        if (!isCurrentSession(client)) return
         await persistJplEventOnce({
           stationId,
           eventType,
@@ -2948,7 +3019,7 @@ const startJplTcpAdapterInternal = async () => {
             error: serializeError(error),
           })
         })
-        await handleJplEvent(eventType, payload)
+        if (isCurrentSession(client)) await handleJplEvent(eventType, payload)
       },
     })
   } catch (err) {

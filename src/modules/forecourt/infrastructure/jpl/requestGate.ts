@@ -69,6 +69,7 @@ export const createJplSolicitedRequestGate = (args: {
   let active = 0
   let lastMode: JplSolicitedRequestGateMode | null = null
   let pumping = false
+  let cancelled: Error | undefined
 
   const getDiagnostics = (): JplSolicitedRequestGateDiagnostics => {
     const mode = resolveMode(args.client)
@@ -93,7 +94,7 @@ export const createJplSolicitedRequestGate = (args: {
   }
 
   const pump = () => {
-    if (pumping) return
+    if (pumping || cancelled) return
     pumping = true
 
     try {
@@ -116,6 +117,7 @@ export const createJplSolicitedRequestGate = (args: {
 
   const run = <T>(task: () => Promise<T>): Promise<T> =>
     new Promise<T>((resolve, reject) => {
+      if (cancelled) { reject(cancelled); return }
       queue.push({
         task: task as () => Promise<unknown>,
         resolve: resolve as (value: unknown) => void,
@@ -124,8 +126,14 @@ export const createJplSolicitedRequestGate = (args: {
       pump()
     })
 
+  const cancel = (reason: Error) => {
+    cancelled = reason
+    for (const job of queue.splice(0)) job.reject(reason)
+  }
+
   return {
     run,
+    cancel,
     getDiagnostics,
   }
 }

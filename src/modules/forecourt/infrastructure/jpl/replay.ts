@@ -1097,8 +1097,15 @@ export const reconcileTransactionBuffersOnStartup = async (args: {
   client: any
   stationId: string
   handleBufferStatusEvent: (eventType: string, payload: any) => Promise<void>
+  isSessionCurrent?: () => boolean
 }) => {
   const { client, stationId, handleBufferStatusEvent } = args
+  const current = args.isSessionCurrent ?? (() => client.isConnected?.() !== false)
+  const assertCurrent = () => {
+    if (!current()) throw new Error('JPL startup reconciliation cancelled: session ended')
+  }
+  let failed = 0
+  assertCurrent()
   const mappings = await getJplPumpMappings(stationId)
   const pumpIds = Array.from(mappings.keys()).sort((a, b) => a - b)
 
@@ -1119,6 +1126,7 @@ export const reconcileTransactionBuffersOnStartup = async (args: {
   })
 
   for (const pumpId of pumpIds) {
+    assertCurrent()
     const fpId = String(pumpId).padStart(2, '0')
 
     if (canAttemptReplay('supervised')) {
@@ -1128,14 +1136,18 @@ export const reconcileTransactionBuffersOnStartup = async (args: {
           sourceMode: 'supervised',
           fpId,
         })
+        assertCurrent()
         markReplayCapability('supervised', 'allowed')
         await handleBufferStatusEvent(
           sup.responseEventType,
           sup.response?.data ?? {},
         )
       } catch (err) {
+        assertCurrent()
+        failed += 1
         if (isAccessReject(err)) {
-          markReplayCapability('supervised', 'unknown')
+          assertCurrent()
+        markReplayCapability('supervised', 'unknown')
           logger.warn(
             '[jplTcp] supervised buffer status temporarily unavailable',
             {
@@ -1158,6 +1170,7 @@ export const reconcileTransactionBuffersOnStartup = async (args: {
     }
 
     await pauseStartupReconciliation()
+    assertCurrent()
 
     if (canAttemptReplay('unsupervised')) {
       try {
@@ -1166,14 +1179,18 @@ export const reconcileTransactionBuffersOnStartup = async (args: {
           sourceMode: 'unsupervised',
           fpId,
         })
+        assertCurrent()
         markReplayCapability('unsupervised', 'allowed')
         await handleBufferStatusEvent(
           unsup.responseEventType,
           unsup.response?.data ?? {},
         )
       } catch (err) {
+        assertCurrent()
+        failed += 1
         if (isAccessReject(err)) {
-          markReplayCapability('unsupervised', 'unknown')
+          assertCurrent()
+        markReplayCapability('unsupervised', 'unknown')
           logger.warn(
             '[jplTcp] unsupervised buffer status temporarily unavailable',
             {
@@ -1196,9 +1213,12 @@ export const reconcileTransactionBuffersOnStartup = async (args: {
     }
 
     await pauseStartupReconciliation()
+    assertCurrent()
   }
 
-  logger.info('[jplTcp] startup reconciliation sweep completed', {
+  logger.info('[jplTcp] startup reconciliation sweep finished', {
+    outcome: failed ? 'partial_or_failed' : 'completed',
+    failed,
     stationId,
     pumpCount: pumpIds.length,
   })
