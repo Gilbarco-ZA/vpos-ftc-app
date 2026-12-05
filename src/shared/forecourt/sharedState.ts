@@ -245,7 +245,7 @@ export async function persistAdapterState(
     // Never write or fall back to an older durable adapter-state row.
     publishHostedAdapterState(
       normalizeStationId(stationId),
-      compactState,
+      { ...compactState, monitoring: state.monitoring },
       JSON.stringify([
         fingerprintAdapterState(compactState),
         compactState.secureMode, compactState.posId, compactState.lastReject,

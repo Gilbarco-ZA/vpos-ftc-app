@@ -14,6 +14,7 @@ import {
   getJplBufferHealth,
 } from '@/src/shared/forecourt/jplState'
 import { logger } from '@/src/shared/utils/logger'
+import { isHostedAdapterState } from '@/src/shared/forecourt/volatileAdapterState.cjs'
 
 import {
   normalizeTgDataPayload as normalizeSharedTgDataPayload,
@@ -2087,6 +2088,7 @@ const markDisconnected = async (args: {
   syncAdapterState(stationId, {
     connected: false,
     loggedOn: false,
+    monitoring: undefined,
     lastError,
     reconnectAttempts: nextAttempts,
     lastDisconnectReason: reason,
@@ -2404,12 +2406,56 @@ const startConnectionMonitors = (args: {
     deadConnectionTimeoutMs: policy.deadConnectionTimeoutMs,
   })
 
+  let lastMonitoringAt = -Infinity
   globalThis.__jplTcpHealthTimer = setInterval(() => {
     if (globalThis.__jplTcpClient !== client) return
+    if (!client.isConnected()) {
+      onConnectionLost('physical_socket_not_connected')
+      return
+    }
+    // Optional on newer JPL packages. Never issue a controller command or DB
+    // query for monitoring; publish only bounded counters into the existing
+    // hosted tmpfs snapshot at its existing refresh cadence.
+    const now = nowMs()
+    let session: Record<string, number | string | boolean | null> | null = null
+    try {
+      const diagnostics = (client as any).getSessionDiagnostics?.()
+      if (diagnostics && typeof diagnostics === 'object') {
+        session = {}
+        for (const key of ['generation','pending','queued','timeouts','unmatchedResponses','heartbeatsSent','inboundIdleMs','outboundIdleMs']) {
+          const n = diagnostics[key]
+          session[key] = typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null
+        }
+        if (diagnostics.dispatchMode === 'correlated-concurrent' || diagnostics.dispatchMode === 'strict-single-flight') {
+          session.dispatchMode = diagnostics.dispatchMode
+        }
+      }
+    } catch {
+      // Older packages may not provide diagnostics. Keep legacy liveness.
+    }
+    if (isHostedAdapterState() && performance.now() - lastMonitoringAt >= 5_000) {
+      lastMonitoringAt = performance.now()
+      const pool = getPostgresPoolDiagnostics()
+      const selectQueue = (d: {active: number; queued: number; oldestQueuedMs: number; failed?: number}) => ({
+        active: d.active, queued: d.queued, failed: d.failed ?? 0, oldestQueuedMs: d.oldestQueuedMs,
+      })
+      syncAdapterState(stationId, {
+        monitoring: {
+          at: now,
+          dispatchMode: resolveRequestDispatchMode(client), session,
+          pool: { totalCount: pool.totalCount, idleCount: pool.idleCount, waitingCount: pool.waitingCount, max: pool.max },
+          persistence: selectQueue(getJplPersistenceQueueDiagnostics()),
+          processing: selectQueue(getJplEventProcessingQueueDiagnostics()),
+          materialization: selectQueue(getForecourtMaterializationQueueDiagnostics()),
+        },
+      })
+    }
     const state = getJplAdapterState()
+    const libraryIdle = session?.inboundIdleMs
+    const libraryLastSeen = typeof libraryIdle === 'number' && libraryIdle <= now ? now - libraryIdle : 0
     const liveness = evaluateJplConnectionLiveness({
-      now: nowMs(),
-      lastMessageAt: state.lastMessageAt,
+      now,
+      lastMessageAt: Math.max(state.lastMessageAt ?? 0, libraryLastSeen) || undefined,
       lastConnectAt: state.lastConnectAt,
       deadConnectionTimeoutMs: policy.deadConnectionTimeoutMs,
     })

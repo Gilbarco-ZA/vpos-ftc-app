@@ -1,4 +1,15 @@
+export type JplRuntimeMonitoring = {
+  at: number
+  dispatchMode: string
+  session: Record<string, number | string | boolean | null> | null
+  pool: { totalCount: number; idleCount: number; waitingCount: number; max: number }
+  persistence: { active: number; queued: number; failed: number; oldestQueuedMs: number }
+  processing: { active: number; queued: number; failed: number; oldestQueuedMs: number }
+  materialization: { active: number; queued: number; failed: number; oldestQueuedMs: number }
+}
+
 export type JplTcpAdapterState = {
+  monitoring?: JplRuntimeMonitoring
   connected: boolean
   loggedOn?: boolean
   secureMode?: boolean
@@ -259,6 +270,7 @@ export function summarizeJplAdapterState(
   const dynamicState = state as JplTcpAdapterState & Record<string, unknown>
 
   return {
+    monitoring: state.monitoring ?? null,
     connected: Boolean(state.connected),
     loggedOn: state.loggedOn ?? null,
     secureMode: state.secureMode ?? null,
