@@ -25,6 +25,7 @@ export function transactionStatusVariant(
     case 'FISCALIZED':
       return STATUS_VARIANT.SUCCESS
 
+    case 'RECOVERY_REVIEW':
     case 'OPEN':
     case 'ALLOCATED':
     case 'PENDING':
@@ -54,6 +55,9 @@ export function transactionStatusLabel(status?: string | null): string {
   if (!status) return 'Unknown'
 
   switch (status.toUpperCase()) {
+    case 'RECOVERY_REVIEW':
+      return 'Recovered — Fiscal Review Required'
+
     case 'OPEN':
       return 'Open'
 

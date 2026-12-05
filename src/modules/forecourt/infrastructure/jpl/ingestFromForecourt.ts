@@ -112,9 +112,9 @@ async function ingestJplTransaction(args: IngestJplTransactionArgs) {
         correlationLockKey,
       ])
 
-      const existingByIdentity = await txQuery<{ id: string }>(
+      const existingByIdentity = await txQuery<{ id: string; bor_recovery_hold: boolean; total_amount: string; volume: string }>(
         client,
-        `SELECT id
+        `SELECT id, bor_recovery_hold, total_amount, volume
            FROM transactions
           WHERE station_id = $1::uuid
             AND doms_source_system = 'jpl'
@@ -127,6 +127,15 @@ async function ingestJplTransaction(args: IngestJplTransactionArgs) {
 
       const existingJplId = existingByIdentity.rows[0]?.id ?? null
       if (existingJplId) {
+        const existing = existingByIdentity.rows[0]
+        if (existing.bor_recovery_hold) {
+          if (totalAmount == null || volume == null || Number(existing.total_amount) !== totalAmount || Number(existing.volume) !== volume) {
+            throw new Error('Live transaction conflicts with held BOR recovery; refusing clear')
+          }
+          // A matching live capture may confirm the sale, but must not mutate
+          // historical evidence or release the fiscal-review hold.
+          return { id: existingJplId }
+        }
         const updated = await txQuery<{ id: string }>(
           client,
           `UPDATE transactions

@@ -177,6 +177,11 @@ export const resolveDomsTransactionIdentity = async (args: {
       fpId: args.fpId,
       transSeqNo: args.transSeqNo,
     })
+  // Two different, valid finish tokens identify distinct physical sales,
+  // irrespective of which incarnation was captured first.
+  if (finishAt && existingIdentity.startsWith('finish:') && existingIdentity !== candidate) {
+    return candidate
+  }
   if (
     shouldStartNewDomsSequenceIncarnation({
       existingFirstSeenAt: existing.doms_first_seen_at,

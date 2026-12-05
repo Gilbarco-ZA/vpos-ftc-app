@@ -8,6 +8,7 @@ import type {
 import type { JplClient } from '@gilbarcoafs/doms-pos-jpl'
 
 import { getPostgresPoolDiagnostics } from '@/src/platform/db/postgres'
+import { runBorRecoveryBatch } from './borRecovery'
 import {
   getJplAdapterState,
   getJplBufferHealth,
@@ -166,6 +167,12 @@ const hasForecourtPersistencePressure = () => {
 const isEnabled = () => getForecourtRuntimeConfig().mode === 'jpl_tcp'
 
 // A physical session is never interchangeable with a replacement session.
+const authorizedSpecialRecordClears = new WeakSet<object>()
+const clearCollectedSpecialRecord = (client: JplClient, message: object) => {
+  authorizedSpecialRecordClears.add(message)
+  return (client as any).request(message)
+}
+
 const isCurrentSession = (client: JplClient) =>
   globalThis.__jplTcpClient === client &&
   !globalThis.__jplTcpShuttingDown &&
@@ -232,6 +239,10 @@ const clearReconnectTimer = () => {
 }
 
 const clearConnectionMonitors = () => {
+  if (globalThis.__jplBorRecoveryTimer) {
+    clearTimeout(globalThis.__jplBorRecoveryTimer)
+    globalThis.__jplBorRecoveryTimer = undefined
+  }
   if (globalThis.__jplTcpHeartbeatTimer) {
     clearInterval(globalThis.__jplTcpHeartbeatTimer)
     globalThis.__jplTcpHeartbeatTimer = undefined
@@ -1413,7 +1424,7 @@ const drainFcServiceMessages = async (client: JplClient, stationId: string) => {
 
       if (!isCurrentSession(client)) break
       try {
-        await (client as any).request({
+        await clearCollectedSpecialRecord(client, {
           name: 'clear_FcServiceMsg_req',
           subCode: '00H',
           data: { FcServiceMsgSeqNo: String(seqNo) },
@@ -1523,7 +1534,7 @@ const drainBackOfficeRecords = async (client: JplClient, stationId: string) => {
 
       if (!isCurrentSession(client)) break
       try {
-        const clearResponse = await (client as any).request({
+        const clearResponse = await clearCollectedSpecialRecord(client, {
           name: 'clear_BackOfficeRecord_req',
           subCode: '00H',
           data: { BorSeqNo: String(record.seqNo) },
@@ -1541,7 +1552,7 @@ const drainBackOfficeRecords = async (client: JplClient, stationId: string) => {
           break
         }
         // Never replay an ambiguous clear. The next invocation reads the head again.
-        const flags = normalizeJplInboundEnvelope(clearResponse)?.data?.BorBufferStatus
+        const flags = (normalizeJplInboundEnvelope(clearResponse)?.data as any)?.BorBufferStatus
         if (flags?.bits?.BufferNotEmpty === false) break
         if (i === 9 && isCurrentSession(client)) {
           const timer = setTimeout(() => {
@@ -1577,6 +1588,39 @@ const drainBackOfficeRecords = async (client: JplClient, stationId: string) => {
   } finally {
     globalThis.__jplBorDrainInFlight = undefined
   }
+}
+
+// Recovery is independent of controller read/clear; the raw inbox is the source.
+const startBorRecovery = (client: JplClient, stationId: string) => {
+  const schedule = (delayMs: number) => {
+    if (!isCurrentSession(client)) return
+    if (globalThis.__jplBorRecoveryTimer) clearTimeout(globalThis.__jplBorRecoveryTimer)
+    const timer = setTimeout(() => {
+      if (globalThis.__jplBorRecoveryTimer === timer) globalThis.__jplBorRecoveryTimer = undefined
+      if (!isCurrentSession(client)) return
+      if (globalThis.__jplBorRecoveryInFlight || hasForecourtPersistencePressure()) {
+        schedule(5_000)
+        return
+      }
+      const work = runBorRecoveryBatch({
+        stationId,
+        canContinue: () => isCurrentSession(client) && !hasForecourtPersistencePressure(),
+      })
+      globalThis.__jplBorRecoveryInFlight = work
+      void work.then(
+        (count) => schedule(count >= 25 ? 1_000 : 15_000),
+        (error) => {
+          logger.warn('[jplTcp] BOR historical reconciliation failed', { stationId, error: serializeError(error) })
+          schedule(15_000)
+        },
+      ).finally(() => {
+        if (globalThis.__jplBorRecoveryInFlight === work) globalThis.__jplBorRecoveryInFlight = undefined
+      })
+    }, delayMs)
+    globalThis.__jplBorRecoveryTimer = timer
+    timer.unref?.()
+  }
+  schedule(1_000)
 }
 
 const runStartupSnapshot = async (client: JplClient, stationId: string) => {
@@ -1929,6 +1973,8 @@ export const shutdownJplTcpAdapter = (): Promise<void> => {
 
       const pendingTeardown = globalThis.__jplTcpTeardownPromise
       if (pendingTeardown) await pendingTeardown
+      // No new BOR work starts after suspension; finish the currently claimed record.
+      if (globalThis.__jplBorRecoveryInFlight) await globalThis.__jplBorRecoveryInFlight
 
       const lease = globalThis.__jplPosSessionLease
       if (lease) {
@@ -2535,6 +2581,10 @@ const startJplTcpAdapterInternal = async () => {
       }
       const requestEnvelope = prepareJplOutboundMessage(message ?? {})
       const reqName = String(requestEnvelope?.name ?? 'unknown')
+      if (['clear_BackOfficeRecord_req', 'clear_FcServiceMsg_req'].includes(reqName) &&
+          !authorizedSpecialRecordClears.delete(message)) {
+        throw new Error('Manual special-record clear blocked: use the durable collector')
+      }
       const reqSubCode = String(requestEnvelope?.subCode ?? '').trim()
       const reqEvent = reqSubCode ? `${reqName}_${reqSubCode}` : reqName
 
@@ -2987,6 +3037,7 @@ const startJplTcpAdapterInternal = async () => {
   attachJplProtocolListeners({ client, stationId })
   attachProcessHandlers()
   globalThis.__jplPumpMappingsCache = undefined
+  startBorRecovery(client, stationId)
 
   // Bootstrap FcStatus may have arrived before the active client was installed.
   if (isCurrentSession(client)) {

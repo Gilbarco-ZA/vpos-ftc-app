@@ -1,0 +1,62 @@
+# Historical BOR fuel recovery (candidate)
+
+The automatic worker reconciles format 05 structure 1/version 2 XML records
+already stored in PostgreSQL, including controller-cleared records. It runs in
+bounded batches after JPL logon, stops claiming work on session loss or native
+suspension, and resumes on reconnect. No controller command is issued by the
+historical worker. The separate automatic collector reads and durably stores the
+head before clearing. Manual clear of service/BOR records through the active
+adapter is blocked, since a rolling sequence alone is insufficient proof.
+
+Default mode automatically parses, matches and stages missing sale evidence but
+does not insert into the canonical transactions table. For confirmed station
+configuration set these environment values in the deployment configuration:
+
+- VPOS_JPL_BOR_RECOVERY_IMPORT=1
+- VPOS_JPL_BOR_RECOVERY_SYSTEM_NUMBER=<exact system_number in trusted PSS XML>
+- VPOS_JPL_BOR_RECOVERY_CONTROLLER_STATION_ID=<exact station_id in trusted PSS XML>
+- VPOS_JPL_BOR_RECOVERY_SUPERVISED_SM_IDS=<verified comma-separated service modes>
+- VPOS_JPL_BOR_RECOVERY_UNSUPERVISED_SM_IDS=<verified comma-separated service modes>
+
+Do not infer the source mode from till_type alone. Verify service-mode and
+controller identifiers for each site and verify the station timezone. Only one
+mode may be assigned to a service mode. Missing mappings and unconfirmed
+configuration retry after 15 minutes. Existing exact transactions are linked,
+not changed. Deleted or ambiguous identities, inconsistent values, possible
+matching legacy sales and records with fuelling errors require review. Mixed
+or unsupported XML is preserved and marked failed, never partially interpreted.
+Values in XML are decimal already; do not apply JPL scaling.
+
+When enabled, valid absent sales with unambiguous mapping are inserted as
+RECOVERY_REVIEW with bor_recovery_hold=true. No fiscal submission, receipt,
+pump clear, historical tank deduction, or live buffer checkpoint is synthesized.
+The database hold constraint prevents normal status/claim transitions while held.
+Do not automatically release the hold. Cross-check independent fiscal evidence,
+date/time, inventory and historical tax/product mappings before a reviewed
+operator reconciliation. No automatic release endpoint is included in this
+candidate; use a separately reviewed fiscal remediation procedure.
+
+Read-only review (as the site's PostgreSQL account):
+
+    SELECT outcome, COUNT(*), SUM(amount), SUM(volume)
+      FROM forecourt_jpl_bor_fuel_recovery
+     GROUP BY outcome;
+
+    SELECT finish_local, fp_id, trans_seq_no, amount, volume, outcome, reason, transaction_id
+      FROM forecourt_jpl_bor_fuel_recovery
+     WHERE outcome <> 'matched'
+     ORDER BY finish_local;
+
+    SELECT id, transaction_date_time, total_amount, volume, status
+      FROM transactions WHERE bor_recovery_hold IS TRUE ORDER BY transaction_date_time;
+
+Qualification: restore a sanitized site backup in isolation, enable reconciliation
+without canonical import first, verify all exact matches and unmatched totals;
+verify station mode mapping, investigate error-bearing records, then enable held
+import on the isolated database. Re-run, including late live capture, reused
+sequence, duplicate XML, bad XML, DB outage, native suspend and conflicting
+financial values. Verify no invoice/print request and no changes to existing
+fiscalized transactions. No raw site backup, customer data or credentials belong
+in Git. Full database migration, application CI and busy CPB539 acceptance
+remain release gates. Do not deploy an older application onto recovered rows
+without checking rollback compatibility with the new status.

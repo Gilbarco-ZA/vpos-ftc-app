@@ -31,6 +31,8 @@ declare global {
   var __jplInFlightReplayKeys: Set<string> | undefined
   var __jplServiceDrainInFlight: Promise<any> | undefined
   var __jplBorDrainInFlight: Promise<any> | undefined
+  var __jplBorRecoveryTimer: NodeJS.Timeout | undefined
+  var __jplBorRecoveryInFlight: Promise<number> | undefined
   var __jplTxRecoveryInFlightByStation: Map<string, Promise<any>> | undefined
   var __jplClearRejectQuarantine:
     | Map<
