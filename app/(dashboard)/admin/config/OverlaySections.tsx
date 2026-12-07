@@ -8,11 +8,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 
-type OverlaySummary = {
-  key: string
-  label: string
-  enabled: boolean
-}
+import type { OverlaySummary } from '@/src/modules/admin-config/presentation/integration-summary'
 
 export function IntegrationsSummary({
   pluginSummary,
@@ -26,7 +22,7 @@ export function IntegrationsSummary({
       <CardHeader>
         <CardTitle>Integrations summary</CardTitle>
         <p className="text-xs text-[var(--text-muted)]">
-          High-level view of connected plugins and devices. Detailed editing is
+          Configured plugins and devices (not live connection status). Detailed editing is
           available in Advanced mode.
         </p>
       </CardHeader>
@@ -49,7 +45,14 @@ export function IntegrationsSummary({
                       key={p.key}
                       className="flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5"
                     >
-                      <span>{p.label}</span>
+                      <div className="min-w-0">
+                        <p className="break-words font-medium">{p.label}</p>
+                        {p.detail && (
+                          <p className="break-all text-xs text-[var(--text-muted)]">
+                            {p.detail}
+                          </p>
+                        )}
+                      </div>
                       <span
                         className={`text-xs ${
                           p.enabled
@@ -76,7 +79,14 @@ export function IntegrationsSummary({
                       key={d.key}
                       className="flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5"
                     >
-                      <span>{d.label}</span>
+                      <div className="min-w-0">
+                        <p className="break-words font-medium">{d.label}</p>
+                        {d.detail && (
+                          <p className="break-all text-xs text-[var(--text-muted)]">
+                            {d.detail}
+                          </p>
+                        )}
+                      </div>
                       <span
                         className={`text-xs ${
                           d.enabled

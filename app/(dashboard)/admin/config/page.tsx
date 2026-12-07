@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { safeAsync } from '@/src/shared/utils/safeAsync'
 
 import { pretty } from '@/src/modules/admin-config/presentation/config-editor'
+import { summarizePlugin, summarizeDevice } from '@/src/modules/admin-config/presentation/integration-summary'
 
 import { PageHeader } from '@/components/layout/page-header'
 import { Button } from '@/components/ui/button'
@@ -54,27 +55,12 @@ export default function AdminConfigPage() {
   })
 
   const pluginSummary = useMemo(
-    () =>
-      (plugins ?? []).map((p: any, index: number) => ({
-        key:
-          p.id ??
-          p.name ??
-          `${p.processType ?? 'process'}:${p.pluginName ?? index}`,
-        label:
-          [p.processType, p.pluginName].filter(Boolean).join(' â€“ ') ||
-          'Plugin',
-        enabled: p.enabled !== false,
-      })),
+    () => plugins.map(summarizePlugin),
     [plugins],
   )
 
   const deviceSummary = useMemo(
-    () =>
-      (devices ?? []).map((d: any, index: number) => ({
-        key: d.id ?? d.deviceId ?? `device-${index}`,
-        label: d.name ?? d.deviceType ?? 'Device',
-        enabled: d.enabled !== false,
-      })),
+    () => devices.map(summarizeDevice),
     [devices],
   )
 
