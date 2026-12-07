@@ -49,6 +49,7 @@ const NAVIGATION: NavDefinition[] = [
     label: 'Transaction Review',
     items: [
       { label: 'Fiscal Inbox', href: '/transaction/fiscal-inbox', roles: ADMIN },
+      { label: 'Transaction Recovery', href: '/transaction/recovery', roles: MANAGEMENT },
     ],
   },
   {

@@ -73,7 +73,7 @@ test('tenant, manager and field engineer see only their applicable pages', () =>
   ])
   assert.deepEqual(rolePaths('manager'), [
     '/dashboard', '/pos', '/transactions', '/receipts', '/reports',
-    '/customers', '/stock', '/pumps', '/tanks', '/tank-levels',
+    '/customers', '/stock', '/transaction/recovery', '/pumps', '/tanks', '/tank-levels',
     '/setup/forecourt', '/setup/forecourt/pricing', '/settings/pumps',
     '/settings/tanks', '/settings/tank-grades',
   ])
@@ -82,6 +82,7 @@ test('tenant, manager and field engineer see only their applicable pages', () =>
   ])
   assert.ok(rolePaths('administrator').includes('/admin/users'))
   assert.ok(rolePaths('administrator').includes('/transaction/fiscal-inbox'))
+  assert.ok(rolePaths('administrator').includes('/transaction/recovery'))
 })
 
 test('canonical navigation is unique, role scoped and country/configuration aware', () => {
@@ -94,6 +95,7 @@ test('canonical navigation is unique, role scoped and country/configuration awar
         assert.ok(sections.every((section) => section.items.length > 0))
         assert.ok(hrefs.includes('/receipts'))
         assert.equal(hrefs.includes('/transactions'), role !== 'field_engineer')
+        assert.equal(hrefs.includes('/transaction/recovery'), role === 'administrator' || role === 'manager')
         assert.equal(hrefs.some((href) => href.startsWith('/admin/')), role === 'administrator')
         assert.equal(hrefs.includes('/manager/receipt'), false)
         assert.ok(hrefs.every((href) => !href.includes('?')))
@@ -111,6 +113,7 @@ test('only the canonical matching sidebar item is active', () => {
   const active = (pathname: string, query = '') =>
     items.filter((item) => isActiveRoute(pathname, new URLSearchParams(query), item.href, item.exact, 'administrator')).map((item) => item.href)
 
+  assert.deepEqual(active('/transaction/recovery'), ['/transaction/recovery'])
   assert.deepEqual(active('/transactions'), ['/transactions'])
   assert.deepEqual(active('/transactions', 'status=non-fiscalized'), ['/transactions'])
   assert.deepEqual(active('/transactions', 'status=fiscalized'), ['/transactions'])

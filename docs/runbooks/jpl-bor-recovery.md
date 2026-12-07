@@ -165,3 +165,41 @@ lab database. It PREPAREs the release, ownership and metadata statements without
 EXECUTE. It does not test transaction commit, fiscal service acceptance or
 end-to-end idempotency. The pump-session heuristic also rejects ambiguous or
 historical BOR ownership rather than mutating a recovered sale.
+
+## Transaction Recovery page (administrator and manager)
+
+Open **Transaction Review → Transaction Recovery** (`/transaction/recovery`).
+Both management roles can inspect and recover a stored format-05 detail, and
+explicitly release a reviewed held sale. Tenant and field engineer roles are
+not permitted. The older administrator-only live-buffer recovery endpoint and
+administrator release alias remain unchanged.
+
+1. Filter or search the evidence register by BOR XML sequence, transport
+   sequence, finish timestamp, transaction UUID or controller error.
+2. For raw records without indexed evidence, choose **Inspect stored record**.
+   Inspection parses stored XML and stages/matches evidence; it does not import
+   a canonical transaction or send a controller command.
+3. Choose **Review / recover** on an unresolved detail. Confirm actual financial
+   evidence and historical mapping, provide the reason, and confirm additional
+   independent corroboration for error 27. The original record is re-read under
+   a lock and reconciled through the same worker logic. This explicit operation
+   can recover one sale even when automatic import is disabled, but it does not
+   override configured system/station IDs, timezone, service mode, grade/nozzle
+   mapping, amount/volume or identity-conflict safeguards. Conflicting or unknown
+   records remain unresolved; the screen reports the reason.
+4. Choose **Review / release** on a held sale after checking the external fiscal
+   service, historical tax/customer/inventory evidence and prior submissions.
+   Supply the reconciliation reference and review reason. The normal station
+   fiscal workers pick up the approved sale. Release is not proof of fiscal
+   acceptance; review the canonical status and fiscal reference on the page.
+
+Migration 1454 adds a station-scoped append-only application audit table for
+manual inspect/recover operations, including source key, actor, reason and
+result. The prior 1453 release audit remains the fiscal authorization record.
+The page counts evidence details, not unique physical sales. It paginates
+indexed evidence (50/page) and lists at most 20 matching unindexed raw records.
+No free-form sale creation, bulk recovery/release, historical ownership rewrite,
+pump reset, live buffer clear, or direct fiscal API is exposed by this page.
+
+Manual recovery and release require separate actions. The configured station
+country/transport and normal receipt/queue policy remain authoritative.
