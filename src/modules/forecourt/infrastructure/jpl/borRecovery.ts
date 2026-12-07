@@ -19,6 +19,7 @@ type Outcome = {
 }
 type Policy = {
   importEnabled: boolean
+  error27HoldEnabled: boolean
   systemNumber: string
   controllerStationId: string
   supervised: Set<number>
@@ -31,6 +32,7 @@ const parseModes = (value: string | undefined) => new Set(
 )
 const readPolicy = (): Policy => ({
   importEnabled: process.env.VPOS_JPL_BOR_RECOVERY_IMPORT === '1',
+  error27HoldEnabled: process.env.VPOS_JPL_BOR_RECOVERY_ERROR27_HOLD === '1',
   systemNumber: String(process.env.VPOS_JPL_BOR_RECOVERY_SYSTEM_NUMBER ?? '').trim(),
   controllerStationId: String(process.env.VPOS_JPL_BOR_RECOVERY_CONTROLLER_STATION_ID ?? '').trim(),
   supervised: parseModes(process.env.VPOS_JPL_BOR_RECOVERY_SUPERVISED_SM_IDS),
@@ -72,7 +74,13 @@ async function reconcileSale(
   // Always stage missing sales. Materializing the canonical transaction is
   // explicitly enabled only after station identity and service modes are
   // confirmed; till_type=PSS alone does not establish the supervision mode.
-  if (sale.errorText.toLowerCase() !== 'no error') {
+  const error = sale.errorText.trim().toLowerCase()
+  if (error === 'fuelling data used error') {
+    if (!policy.error27HoldEnabled) {
+      return { outcome: 'review', reason: 'Error 27: final dispenser values require corroboration; held import requires explicit enablement' }
+    }
+    // Opt-in permits reconstruction on hold, not fiscal submission.
+  } else if (error !== 'no error') {
     return { outcome: 'conflict', reason: 'BOR contains a fuelling error or missing error status; manual review required' }
   }
   if (!policy.importEnabled || !policy.systemNumber || !policy.controllerStationId) {

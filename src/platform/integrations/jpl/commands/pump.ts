@@ -255,18 +255,7 @@ export async function handlePumpCommand(
   }
 
   if (cmd.type === 'RESET_FP') {
-    const { pumpId } = deps.resolvePumpNozzle(payload)
-    await deps.requestWithTimeout(
-      client,
-      {
-        name: 'reset_Fp_req',
-        subCode: '00H',
-        data: { FpId: deps.toId2(pumpId) },
-      },
-      timeoutMs,
-      'Timed out sending reset pump command',
-    )
-    return { ok: true, accepted: true, data: { pumpId } }
+    throw new Error('Pump reset is disabled through FTC; use approved controller maintenance when dispensing is stopped')
   }
 
   if (cmd.type === 'CLEAR_FP_ERROR') {

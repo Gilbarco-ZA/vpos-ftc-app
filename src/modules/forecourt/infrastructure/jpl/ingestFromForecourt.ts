@@ -112,9 +112,9 @@ async function ingestJplTransaction(args: IngestJplTransactionArgs) {
         correlationLockKey,
       ])
 
-      const existingByIdentity = await txQuery<{ id: string; bor_recovery_hold: boolean; total_amount: string; volume: string }>(
+      const existingByIdentity = await txQuery<{ id: string; bor_recovery_hold: boolean; total_amount: string; volume: string; recovered_from_bor: boolean }>(
         client,
-        `SELECT id, bor_recovery_hold, total_amount, volume
+        `SELECT id, bor_recovery_hold, total_amount, volume, COALESCE(doms_payload_json->>'source' = 'bor', FALSE) AS recovered_from_bor
            FROM transactions
           WHERE station_id = $1::uuid
             AND doms_source_system = 'jpl'
@@ -128,13 +128,12 @@ async function ingestJplTransaction(args: IngestJplTransactionArgs) {
       const existingJplId = existingByIdentity.rows[0]?.id ?? null
       if (existingJplId) {
         const existing = existingByIdentity.rows[0]
-        if (existing.bor_recovery_hold) {
-          if (totalAmount == null || volume == null || Number(existing.total_amount) !== totalAmount || Number(existing.volume) !== volume) {
-            throw new Error('Live transaction conflicts with held BOR recovery; refusing clear')
-          }
-          // A matching live capture may confirm the sale, but must not mutate
-          // historical evidence or release the fiscal-review hold.
-          return { id: existingJplId }
+        if (totalAmount == null || volume == null ||
+            Number(existing.total_amount) !== totalAmount || Number(existing.volume) !== volume) {
+          throw new Error('Live transaction conflicts with existing finish identity; refusing clear')
+        }
+        if (existing.bor_recovery_hold || existing.recovered_from_bor) {
+          return { id: existingJplId, skipInventory: true }
         }
         const updated = await txQuery<{ id: string }>(
           client,
@@ -296,22 +295,7 @@ async function ingestJplTransaction(args: IngestJplTransactionArgs) {
         ON CONFLICT (station_id, doms_transaction_identity)
         WHERE doms_source_system = 'jpl'
           AND doms_transaction_identity IS NOT NULL
-        DO UPDATE SET
-          transaction_date_time = LEAST(transactions.transaction_date_time, EXCLUDED.transaction_date_time),
-          total_amount = EXCLUDED.total_amount,
-          volume = EXCLUDED.volume,
-          fuel_type = COALESCE(EXCLUDED.fuel_type, transactions.fuel_type),
-          nozzle_id = COALESCE(transactions.nozzle_id, EXCLUDED.nozzle_id),
-          nozzle_number = COALESCE(transactions.nozzle_number, EXCLUDED.nozzle_number),
-          doms_trans_lock_id = COALESCE(EXCLUDED.doms_trans_lock_id, transactions.doms_trans_lock_id),
-          doms_payload_json = EXCLUDED.doms_payload_json,
-          doms_payload_cleared_at = NULL,
-          doms_payload_clear_reason = NULL,
-          doms_payload_hash = EXCLUDED.doms_payload_hash,
-          doms_last_seen_at = NOW(),
-          doms_normalized_at = COALESCE(transactions.doms_normalized_at, NOW()),
-          doms_reconciled_at = NOW(),
-          updated_at = NOW()
+        DO NOTHING
         RETURNING id`,
         [
           newId,
@@ -334,7 +318,8 @@ async function ingestJplTransaction(args: IngestJplTransactionArgs) {
           payloadHash,
         ],
       )
-      return inserted.rows[0] ?? null
+      if (!inserted.rows[0]) throw new Error('DOMS identity already exists or was concurrently captured; retry fresh read')
+      return inserted.rows[0]
     })
 
     if (row?.id) {
@@ -345,6 +330,7 @@ async function ingestJplTransaction(args: IngestJplTransactionArgs) {
           fpId: domsFpId,
           transSeqNo,
           transactionId: String(row.id),
+          transactionIdentity,
         })
       } catch (ownerError: any) {
         // The transaction row is already durable at this point, but replay
@@ -363,7 +349,7 @@ async function ingestJplTransaction(args: IngestJplTransactionArgs) {
       }
     }
 
-    if (row?.id && volume != null && Number(volume) > 0) {
+    if (row?.id && !('skipInventory' in row && row.skipInventory) && volume != null && Number(volume) > 0) {
       await syncDeductionForTransaction(stationId, String(row.id)).catch(
         (err) => {
           logger.error('[INGEST]', {

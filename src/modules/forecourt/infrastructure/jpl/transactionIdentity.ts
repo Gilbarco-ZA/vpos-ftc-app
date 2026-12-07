@@ -28,14 +28,20 @@ const pick = (value: any, keys: string[]) => {
 export const extractDomsFinishToken = (value: any): string | null => {
   const data = unwrapTransactionData(value)
   const pars = transactionPars(value)
+  const raw = unwrapTransactionData(data?.raw ?? {})
+  const rawPars = transactionPars(raw)
   const date = digits(
     pick(data, ['FinishDate', 'finishDate']) ??
-      pick(pars, ['FinishDate', 'finishDate']),
+      pick(pars, ['FinishDate', 'finishDate']) ??
+      pick(raw, ['FinishDate', 'finishDate']) ??
+      pick(rawPars, ['FinishDate', 'finishDate']),
     8,
   )
   const time = digits(
     pick(data, ['FinishTime', 'finishTime']) ??
-      pick(pars, ['FinishTime', 'finishTime']),
+      pick(pars, ['FinishTime', 'finishTime']) ??
+      pick(raw, ['FinishTime', 'finishTime']) ??
+      pick(rawPars, ['FinishTime', 'finishTime']),
     6,
   )
   return date && time ? `${date}${time}` : null
@@ -134,6 +140,9 @@ export const resolveDomsTransactionIdentity = async (args: {
 }): Promise<string> => {
   const finishToken = extractDomsFinishToken(args.transaction)
   const finishAt = parseDomsCompactDateTime(finishToken)
+  if (!finishToken || !finishAt) {
+    throw new Error('Missing or invalid DOMS transaction finish timestamp; capture deferred')
+  }
   const masterResetToken = getCurrentDomsMasterResetToken()
   const masterResetAt = parseDomsCompactDateTime(masterResetToken)
   const candidate = buildDomsTransactionIdentity({
@@ -153,18 +162,19 @@ export const resolveDomsTransactionIdentity = async (args: {
       LIMIT 1`,
     [args.stationId, candidate],
   )
-  if (exact?.id) return candidate
   if (finishAt && finishToken) {
     const otherMode = args.sourceMode === 'supervised' ? 'unsupervised' : 'supervised'
     const otherIdentity = buildDomsTransactionIdentity({
       sourceMode: otherMode, fpId: args.fpId, transSeqNo: args.transSeqNo, finishToken,
     })
     const held = await queryOne<{ id: string }>(
-      "SELECT id FROM transactions WHERE station_id = $1 AND doms_source_system = 'jpl' AND doms_transaction_identity = $2 AND bor_recovery_hold IS TRUE LIMIT 1",
+      "SELECT id FROM transactions WHERE station_id = $1 AND doms_source_system = 'jpl' AND doms_transaction_identity = $2 LIMIT 1",
       [args.stationId, otherIdentity],
     )
-    if (held?.id) throw new Error('Live source mode conflicts with held historical BOR identity; manual review required')
+    if (held?.id) throw new Error('Live source mode conflicts with an existing finish identity; manual review required')
   }
+
+  if (exact?.id) return candidate
 
   const existing = await queryOne<ExistingIdentityRow>(
     `SELECT id, doms_transaction_identity, doms_first_seen_at::text AS doms_first_seen_at
@@ -188,22 +198,10 @@ export const resolveDomsTransactionIdentity = async (args: {
       fpId: args.fpId,
       transSeqNo: args.transSeqNo,
     })
-  // Two different, valid finish tokens identify distinct physical sales,
-  // irrespective of which incarnation was captured first.
-  if (finishAt && existingIdentity.startsWith('finish:') && existingIdentity !== candidate) {
-    return candidate
-  }
-  if (
-    shouldStartNewDomsSequenceIncarnation({
-      existingFirstSeenAt: existing.doms_first_seen_at,
-      finishAt,
-      masterResetAt,
-    })
-  ) {
-    return candidate
-  }
-
-  // With no positive evidence of rollover/reset, favor idempotent recovery of
-  // the already-captured transaction rather than creating a duplicate sale.
-  return existingIdentity
+  // Distinct valid finish tokens identify different sales, even out of order.
+  if (existingIdentity.startsWith('finish:')) return candidate
+  if (shouldStartNewDomsSequenceIncarnation({
+    existingFirstSeenAt: existing.doms_first_seen_at, finishAt, masterResetAt,
+  })) return candidate
+  throw new Error('Legacy DOMS identity cannot establish the current sale; manual reconciliation required')
 }
