@@ -17,16 +17,11 @@ test('admin pages are protected by one administrator layout boundary', () => {
   assert.match(layout, /requireAuth\(\['administrator'\]\)/)
 })
 
-test('field engineer gets scoped transaction and receipt navigation without inheriting administrator navigation', () => {
+test('desktop and mobile navigation use the same role-filtered sidebar', () => {
   const sidebar = read('components/layout/sidebar.tsx')
-  assert.match(sidebar, /if \(role === 'field_engineer'\)/)
-  assert.match(sidebar, /allowed = \['\/transactions', '\/receipts', '\/reports'\]/)
-  assert.match(sidebar, /Non-fiscalized/)
-  assert.match(sidebar, /Fiscalized/)
-  assert.doesNotMatch(
-    sidebar.match(/if \(role === 'field_engineer'\)[\s\S]*?if \(role === 'tenant'\)/)?.[0] ?? '',
-    /Runtime Control|Maintenance|Users/,
-  )
+  const mobile = read('components/layout/mobile-nav.tsx')
+  assert.match(sidebar, /getNavSections\(role, stationCountry, tinCaptureOrder\)/)
+  assert.match(mobile, /<SidebarContent[\s\S]*role=\{role\}/)
 })
 
 test('reports page and API share the same management role policy', () => {

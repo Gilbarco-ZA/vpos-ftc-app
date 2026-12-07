@@ -5,7 +5,7 @@ import test from 'node:test'
 const read = (path) => fs.readFileSync(path, 'utf8')
 
 const layout = read('app/(dashboard)/layout.tsx')
-const sidebar = read('components/layout/sidebar.tsx')
+const sidebar = read('components/layout/sidebar-navigation.ts')
 const forecourtPage = read('app/(dashboard)/admin/forecourt/page.tsx')
 const forecourtClient = read('app/(dashboard)/admin/forecourt/client.tsx')
 const fieldValidation = read(

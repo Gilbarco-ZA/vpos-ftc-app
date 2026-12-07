@@ -6,213 +6,18 @@ import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { ChevronDown } from 'lucide-react'
 
-import { isTanzaniaCountry } from '@/src/shared/config/country'
+import { getNavSections, isActiveRoute } from '@/components/layout/sidebar-navigation'
 
 import CsrfBootstrap from '@/components/security/CsrfBootstrap'
 import { CsrfHiddenInput } from '@/components/security/CsrfHiddenInput'
 import { Button } from '@/components/ui/button'
 import { RuntimeImage } from '@/components/ui/runtime-image'
 
-type NavItem = { label: string; href: string; exact?: boolean }
-type NavSection = { label?: string; items: NavItem[] }
+export { getNavSections } from '@/components/layout/sidebar-navigation'
 
 export type SidebarBranding = {
   stationDisplayName?: string | null
   logoPath?: string | null
-}
-
-export const getNavSections = (
-  role: UserRole,
-  stationCountry?: string | null,
-  tinCaptureOrder?: 'before_transaction' | 'after_transaction' | null,
-): NavSection[] => {
-  const dashboard: NavSection = {
-    items: [{ label: 'Dashboard', href: '/dashboard' }],
-  }
-  const dailyOperations: NavSection = {
-    label: 'Daily Operations',
-    items: [
-      { label: 'POS', href: '/pos' },
-      ...(tinCaptureOrder === 'before_transaction'
-        ? [{ label: 'TIN Allocation', href: '/tin-allocation' }]
-        : []),
-      { label: 'Transactions', href: '/transactions' },
-      { label: 'Receipts', href: '/receipts' },
-      { label: 'Reports', href: '/reports' },
-      ...(isTanzaniaCountry(stationCountry)
-        ? [{ label: 'Daily Totals', href: '/tanzania/daily-totals' }]
-        : []),
-      { label: 'Customers', href: '/customers' },
-      { label: 'Product Stock', href: '/stock' },
-    ],
-  }
-
-  if (role === 'field_engineer') {
-    const allowed = ['/transactions', '/receipts', '/reports']
-    return [
-      dashboard,
-      {
-        ...dailyOperations,
-        items: dailyOperations.items.filter((item) =>
-          allowed.includes(item.href),
-        ),
-      },
-      {
-        label: 'Transaction Review',
-        items: [
-          {
-            label: 'Non-fiscalized',
-            href: '/transactions?status=non-fiscalized',
-          },
-          { label: 'Fiscalized', href: '/transactions?status=fiscalized' },
-          {
-            label: 'Receipt Viewer',
-            href: '/transactions?status=fiscalized&view=receipt',
-          },
-        ],
-      },
-      {
-        label: 'Forecourt',
-        items: [{ label: 'Tanks', href: '/tanks' }],
-      },
-      {
-        label: 'Setup & Configuration',
-        items: [{ label: 'Tank Settings', href: '/settings/tanks' }],
-      },
-    ]
-  }
-
-  if (role === 'tenant') {
-    const allowed = [
-      '/pos',
-      '/tin-allocation',
-      '/transactions',
-      '/receipts',
-      '/customers',
-    ]
-    return [
-      dashboard,
-      {
-        ...dailyOperations,
-        items: dailyOperations.items.filter((item) =>
-          allowed.includes(item.href),
-        ),
-      },
-    ]
-  }
-
-  if (role === 'manager') {
-    return [
-      dashboard,
-      dailyOperations,
-      {
-        label: 'Transaction Review',
-        items: [
-          {
-            label: 'Non-fiscalized',
-            href: '/transactions?status=non-fiscalized',
-          },
-          { label: 'Fiscalized', href: '/transactions?status=fiscalized' },
-          {
-            label: 'Receipt Viewer',
-            href: '/transactions?status=fiscalized&view=receipt',
-          },
-          { label: 'Receipt Lookup', href: '/manager/receipt' },
-        ],
-      },
-      {
-        label: 'Forecourt',
-        items: [
-          { label: 'Pumps', href: '/pumps' },
-          { label: 'Tanks', href: '/tanks' },
-          { label: 'Tank Levels', href: '/tank-levels' },
-        ],
-      },
-      {
-        label: 'Setup & Configuration',
-        items: [
-          { label: 'Pump Settings', href: '/settings/pumps' },
-          { label: 'Tank Settings', href: '/settings/tanks' },
-          { label: 'Tank Grades', href: '/settings/tank-grades' },
-          { label: 'Forecourt Setup', href: '/setup/forecourt' },
-          { label: 'Forecourt Pricing', href: '/setup/forecourt/pricing' },
-        ],
-      },
-    ]
-  }
-
-  return [
-    dashboard,
-    dailyOperations,
-    {
-      label: 'Transaction Review',
-      items: [
-        { label: 'Fiscal Inbox', href: '/transaction/fiscal-inbox' },
-        {
-          label: 'Non-fiscalized',
-          href: '/transactions?status=non-fiscalized',
-        },
-        { label: 'Fiscalized', href: '/transactions?status=fiscalized' },
-        {
-          label: 'Receipt Viewer',
-          href: '/transactions?status=fiscalized&view=receipt',
-        },
-        { label: 'Receipt Lookup', href: '/manager/receipt' },
-      ],
-    },
-    {
-      label: 'Forecourt Operations',
-      items: [
-        { label: 'Pumps', href: '/pumps' },
-        { label: 'Tanks', href: '/tanks' },
-        { label: 'Tank Levels', href: '/tank-levels' },
-        { label: 'Forecourt Monitor', href: '/admin/forecourt' },
-        { label: 'Device Status', href: '/admin/device-setup' },
-        { label: 'Print Jobs', href: '/admin/print-jobs' },
-        { label: 'Diagnostics', href: '/admin/diagnostics' },
-      ],
-    },
-    {
-      label: 'Fiscal Services',
-      items: [
-        ...(['KE', 'KEN', 'KENYA'].includes(String(stationCountry ?? '').trim().toUpperCase())
-          ? [{ label: 'Kenya Fiscal', href: '/admin/kenya-fiscal' }]
-          : []),
-        ...(isTanzaniaCountry(stationCountry)
-          ? [{ label: 'Tanzania Fiscal', href: '/admin/tanzania-fiscal' }]
-          : []),
-        { label: 'Proxy Settings', href: '/admin/proxy-settings' },
-      ],
-    },
-    {
-      label: 'Administration',
-      items: [
-        { label: 'Users', href: '/admin/users' },
-        { label: 'Runtime Control', href: '/admin/control' },
-        { label: 'Maintenance', href: '/admin/maintenance' },
-      ],
-    },
-    {
-      label: 'Setup & Configuration',
-      items: [
-        { label: 'Setup Wizard', href: '/admin/setup' },
-        { label: 'Forecourt Setup', href: '/setup/forecourt' },
-        { label: 'Forecourt Pricing', href: '/setup/forecourt/pricing' },
-        { label: 'Products', href: '/admin/products', exact: true },
-        { label: 'Product Categories', href: '/admin/products/categories' },
-        { label: 'Pump Settings', href: '/settings/pumps' },
-        { label: 'Pump Mode', href: '/admin/settings/pump-mode' },
-        { label: 'Tank Settings', href: '/settings/tanks' },
-        { label: 'Tank Grades', href: '/settings/tank-grades' },
-        { label: 'Station Settings', href: '/admin/settings' },
-        { label: 'Station Config', href: '/admin/config' },
-        { label: 'Printers', href: '/admin/config/printers' },
-        { label: 'Country Datasets', href: '/admin/datasets' },
-        { label: 'Languages', href: '/admin/languages' },
-        { label: 'Branding', href: '/admin/branding' },
-      ],
-    },
-  ]
 }
 
 export type SidebarProps = {
@@ -228,25 +33,6 @@ type SidebarContentProps = SidebarProps & {
   onToggleCollapsed?: () => void
   onNavigate?: () => void
   className?: string
-}
-
-const isActiveRoute = (
-  pathname: string,
-  currentSearchParams: URLSearchParams,
-  href: string,
-  exact = false,
-) => {
-  const [targetPath, targetQuery = ''] = href.split('?')
-  const pathMatches =
-    exact || targetPath === '/dashboard'
-      ? pathname === targetPath
-      : pathname === targetPath || pathname.startsWith(`${targetPath}/`)
-  if (!pathMatches) return false
-  if (!targetQuery) return true
-  const expected = new URLSearchParams(targetQuery)
-  for (const [key, value] of expected.entries())
-    if (currentSearchParams.get(key) !== value) return false
-  return true
 }
 
 export const SidebarContent = ({
@@ -328,7 +114,7 @@ export const SidebarContent = ({
         {sections.map((section, index) => {
           const key = section.label ?? `primary-${index}`
           const activeSection = section.items.some((item) =>
-            isActiveRoute(pathname, currentSearchParams, item.href, item.exact),
+            isActiveRoute(pathname, currentSearchParams, item.href, item.exact, role),
           )
           const expanded =
             !section.label ||
@@ -374,6 +160,7 @@ export const SidebarContent = ({
                       currentSearchParams,
                       item.href,
                       item.exact,
+                      role,
                     )
                     return (
                       <Link
