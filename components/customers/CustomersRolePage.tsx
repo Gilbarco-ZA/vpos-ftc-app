@@ -6,10 +6,12 @@ import { redirect } from 'next/navigation'
 
 import { requireAuth } from '@/src/shared/auth'
 import { applyDateRangeParams } from '@/src/shared/crud/filters'
+import { resolveStationTimezone } from '@/src/shared/time/localTimezone'
 
 import { listCustomers } from '@/src/modules/customers/application/listCustomers'
 
 import { ListToolbar } from '@/components/crud/ListToolbar'
+import { formatCustomerLastSeen } from '@/components/customers/customer-display'
 import CustomersPageClient, {
   CustomersAddButton,
 } from '@/components/customers/CustomersPageClient'
@@ -157,11 +159,14 @@ const ManagerCustomersView = async ({
   const endDate = readParam(searchParams, 'endDate').trim()
   const preset = readParam(searchParams, 'preset').trim()
 
-  const customers = await loadCustomers(user.stationId, {
-    q: q || undefined,
-    startDate: startDate || undefined,
-    endDate: endDate || undefined,
-  })
+  const [customers, timezone] = await Promise.all([
+    loadCustomers(user.stationId, {
+      q: q || undefined,
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+    }),
+    resolveStationTimezone(user.stationId),
+  ])
 
   const rows: CustomerListRow[] = Array.isArray(customers?.rows)
     ? customers.rows
@@ -215,7 +220,7 @@ const ManagerCustomersView = async ({
                 <TableCell>{row.city || '-'}</TableCell>
                 <TableCell>{row.country || '-'}</TableCell>
                 <TableCell>
-                  {row.last_seen_at || row.lastSeenAt || '-'}
+                  {formatCustomerLastSeen(row.last_seen_at ?? row.lastSeenAt, timezone)}
                 </TableCell>
               </TableRow>
             ))}
