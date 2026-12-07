@@ -91,3 +91,24 @@ backup replay with that exact version. Pending records take precedence over
 previously deferred records; a session invalidation before commit rolls back
 the current recovery record. Reapplying migration 1452 recreates the hold check.
 No production package is authorized by these changes alone.
+
+## Lab fix: PostgreSQL 42P08 (7 December 2026)
+
+The lab reproduced `inconsistent types deduced for parameter $4` (text versus
+character varying) by PREPARE of the original finalization SQL. A rollback
+also undoes evidence inserts and the attempt increment. The fix casts every
+use of the shared status parameter to text; PostgreSQL assignment coercion
+then handles the VARCHAR column. No schema change, controller clear, or
+manual reset of inbox statuses is required. Existing pending records retry
+normally after the fixed application starts. Keep canonical import disabled
+until evidence outcomes have been reviewed.
+
+Run `psql -X -w -U postgres -d vpos_ftc -f scripts/diagnostics/jpl-bor-finalize-prepare.sql`
+against the lab database to verify the corrected statement prepares successfully.
+The script never executes the update. Then rebuild with a distinguishable
+package release, install using the supported update procedure, and check
+pending counts, attempts, evidence outcomes and rollback deltas. The focused
+source regression is part of `tests/forecourt/borXmlRecovery.test.ts`; it does
+not substitute for PostgreSQL execution. The original SQL failure was confirmed
+on the lab CPB539; the corrected statement and end-to-end worker still require
+lab verification.

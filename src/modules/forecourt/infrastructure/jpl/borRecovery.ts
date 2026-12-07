@@ -228,10 +228,10 @@ export async function runBorRecoveryBatch(input: { stationId: string; canContinu
         if (!canContinue()) throw new Error('BOR reconciliation suspended before commit')
         const status = conflict ? 'failed' : deferred ? 'buffered' : 'processed'
         await txQuery(client,
-          "UPDATE forecourt_jpl_back_office_records SET processing_status = $4, replay_required = $4 <> 'processed', " +
-          "process_attempts = process_attempts + 1, processed_at = CASE WHEN $4 = 'processed' THEN NOW() ELSE NULL END, " +
-          "next_process_at = CASE WHEN $4 = 'buffered' THEN NOW() + INTERVAL '15 minutes' ELSE NULL END, " +
-          "processing_error = CASE WHEN $4 = 'failed' THEN 'See BOR fuel recovery evidence' ELSE NULL END, " +
+          "UPDATE forecourt_jpl_back_office_records SET processing_status = $4::text, replay_required = $4::text <> 'processed', " +
+          "process_attempts = process_attempts + 1, processed_at = CASE WHEN $4::text = 'processed' THEN NOW() ELSE NULL END, " +
+          "next_process_at = CASE WHEN $4::text = 'buffered' THEN NOW() + INTERVAL '15 minutes' ELSE NULL END, " +
+          "processing_error = CASE WHEN $4::text = 'failed' THEN 'See BOR fuel recovery evidence' ELSE NULL END, " +
           "last_replayed_at = NOW(), updated_at = NOW() WHERE station_id = $1 AND bor_seq_no = $2 AND source_hash = $3",
           [stationId, key.bor_seq_no, key.source_hash, status],
         )
@@ -243,6 +243,10 @@ export async function runBorRecoveryBatch(input: { stationId: string; canContinu
       logger.warn('[jplTcp] BOR historical reconciliation batch interrupted', {
         stationId, borSeqNo: key.bor_seq_no,
         error: error instanceof Error ? error.message : 'Unknown failure',
+        // PostgreSQL SQLSTATE survives even when the per-record transaction
+        // rolls back, so a persistent query error can be diagnosed from logs.
+        code: typeof (error as { code?: unknown } | null)?.code === 'string'
+          ? (error as { code: string }).code : undefined,
       })
       break
     }

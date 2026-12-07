@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import { borFinishIdentity, parseBorFuelXml } from '../../src/modules/forecourt/infrastructure/jpl/borXmlParser'
 import { canTransitionTransactionStatus } from '../../src/modules/transactions/domain/transaction-policy'
 
@@ -30,4 +31,19 @@ test('held transactions are not eligible for ordinary fiscal transitions', () =>
   for (const status of ['OPEN', 'PENDING', 'FISCALIZING', 'FISCALIZED', 'FAILED'] as const) {
     assert.equal(canTransitionTransactionStatus('RECOVERY_REVIEW', status), false)
   }
+})
+
+test('BOR finalization uses explicit text casts on all reused status parameters (PostgreSQL 42P08)', () => {
+  const source = readFileSync('src/modules/forecourt/infrastructure/jpl/borRecovery.ts', 'utf8')
+  const start = source.indexOf('UPDATE forecourt_jpl_back_office_records SET processing_status = $4')
+  assert.ok(start >= 0)
+  const end = source.indexOf('[stationId, key.bor_seq_no, key.source_hash, status]', start)
+  assert.ok(end > start)
+  const statement = source.slice(start, end)
+  const uses = statement.match(/\$4(?=\D|$)/g) ?? []
+  const casts = statement.match(/\$4::text\b/g) ?? []
+  assert.equal(uses.length, 5)
+  assert.equal(casts.length, uses.length)
+  assert.match(statement, /processing_status = \$4::text/)
+  assert.match(statement, /replay_required = \$4::text <> 'processed'/)
 })
