@@ -66,9 +66,6 @@ test('command facade collects supervised ETS values before clear when callers on
 
 test('DOMS clear is only acknowledged locally after buffer disappearance is verified', () => {
   const replay = read('src/modules/forecourt/infrastructure/jpl/replay.ts')
-  const recovery = read(
-    'src/modules/forecourt/infrastructure/jpl/transactionRecovery.ts',
-  )
   const verifier = read(
     'src/modules/forecourt/infrastructure/jpl/transactionBufferStatus.ts',
   )
@@ -110,7 +107,7 @@ test('DOMS clear is only acknowledged locally after buffer disappearance is veri
   assert.ok(unsupervisedMark > unsupervisedVerify)
   assert.match(
     replay.slice(supervisedVerify, supervisedMark),
-    /sourceMode: 'supervised'[\s\S]*?transSeqNo: seq4/,
+    /sourceMode: 'supervised'[\s\S]*?transSeqNo: clearSeqNo/,
   )
   assert.match(
     replay.slice(unsupervisedVerify, unsupervisedMark),
