@@ -11,6 +11,7 @@ export type ReleaseReviewedBorTransactionInput = {
   financialEvidenceVerified?: boolean
   historicalMappingAndTaxVerified?: boolean
   customerAndInventoryReviewed?: boolean
+  error27Corroborated?: boolean
 }
 
 export async function releaseReviewedBorTransaction(input: ReleaseReviewedBorTransactionInput, user: SessionUser) {
@@ -20,9 +21,9 @@ export async function releaseReviewedBorTransaction(input: ReleaseReviewedBorTra
       input.historicalMappingAndTaxVerified !== true || input.customerAndInventoryReviewed !== true) {
     throw badRequestError('Explicit historical, customer, financial, mapping, inventory and fiscal evidence review is required')
   }
-  const transactionId = String(input.transactionId ?? '').trim()
-  const fiscalEvidenceReference = String(input.fiscalEvidenceReference ?? '').trim()
-  const reviewReason = String(input.reviewReason ?? '').trim()
+  const transactionId = typeof input.transactionId === 'string' ? input.transactionId.trim() : ''
+  const fiscalEvidenceReference = typeof input.fiscalEvidenceReference === 'string' ? input.fiscalEvidenceReference.trim() : ''
+  const reviewReason = typeof input.reviewReason === 'string' ? input.reviewReason.trim() : ''
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(transactionId) ||
       !fiscalEvidenceReference || fiscalEvidenceReference.length > 500 ||
       !reviewReason || reviewReason.length > 1000) {
@@ -30,5 +31,6 @@ export async function releaseReviewedBorTransaction(input: ReleaseReviewedBorTra
   }
   return await releaseReviewedBorTransactionRepo({
     stationId: user.stationId, actorId: user.id, transactionId, fiscalEvidenceReference, reviewReason,
+    error27Corroborated: input.error27Corroborated === true,
   })
 }

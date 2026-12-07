@@ -24,7 +24,7 @@ const filters: Array<{ value: BorRecoveryFilter; label: string }> = [
 const stateLabel = (state: BorReviewRow['state']) =>
   filters.find(filter => filter.value === state)?.label ?? state
 const isError27 = (row: BorReviewRow) =>
-  String(row.error_text ?? '').trim().toLowerCase() === 'fuelling data used error'
+  row.has_error27 || String(row.error_text ?? '').trim().toLowerCase() === 'fuelling data used error'
 const keyFor = (row: BorReviewRow) => [row.bor_seq_no,row.source_hash,row.entry_no,row.detail_no].join(':')
 const display = (value: string | number | null | undefined) => value == null || value === '' ? '—' : String(value)
 
@@ -153,7 +153,7 @@ export default function TransactionRecoveryClient({ stationName,country }: { sta
     setRefresh(value => value+1)
   }
 
-  const requiresError27 = selection?.mode === 'recover' && isError27(selection.row)
+  const requiresError27 = (selection?.mode === 'recover' || selection?.mode === 'release') && isError27(selection.row)
   const isRelease = selection?.mode === 'release'
   const isRecover = selection?.mode === 'recover'
   const valid = Boolean(selection && selection.mode !== 'view' && csrfToken && reviewReason.trim() &&
@@ -170,12 +170,13 @@ export default function TransactionRecoveryClient({ stationName,country }: { sta
     setNotice(null)
     try {
       const release = selection.mode === 'release'
-      const payload = release ? {
+      const payload = selection.mode === 'release' ? {
         transactionId: selection.row.transaction_id,
         confirmRelease:'RELEASE_BOR_TO_COUNTRY_FISCALIZATION',
         fiscalEvidenceReference:fiscalReference.trim(), reviewReason:reviewReason.trim(),
         noPriorFiscalizationVerified:checks.fiscal, financialEvidenceVerified:checks.financial,
         historicalMappingAndTaxVerified:checks.mapping, customerAndInventoryReviewed:checks.customer,
+        error27Corroborated:checks.error27,
       } : {
         action:selection.mode, borSeqNo:selection.row.bor_seq_no, sourceHash:selection.row.source_hash,
         ...(selection.mode === 'recover' ? { entryNo:selection.row.entry_no,detailNo:selection.row.detail_no } : {}),
@@ -214,6 +215,8 @@ export default function TransactionRecoveryClient({ stationName,country }: { sta
         }
       }
       setPage(1)
+      setQuery('')
+      setAppliedQuery('')
       setSelection(null)
       setRefresh(value => value+1)
     } catch (error) {

@@ -9,6 +9,10 @@ const evidence = `WITH evidence AS (
     e.finish_token,TO_CHAR(e.finish_local,'YYYY-MM-DD HH24:MI:SS') AS finish_local,
     e.system_number,e.controller_station_id,e.service_mode,e.grade_id,e.grade_option,
     e.amount::text,e.volume::text,e.unit_price::text,e.till_type,e.error_text,e.outcome,e.reason,
+    (COALESCE(LOWER(BTRIM(e.error_text)) = 'fuelling data used error',FALSE) OR EXISTS (
+      SELECT 1 FROM forecourt_jpl_bor_fuel_recovery linked WHERE linked.station_id=e.station_id
+        AND linked.transaction_id=e.transaction_id AND LOWER(BTRIM(linked.error_text))='fuelling data used error'
+    )) AS has_error27,
     e.transaction_id,t.status AS transaction_status,t.fiscalization_reference,
     CASE WHEN t.deleted_at IS NOT NULL THEN 'attention'
          WHEN r.transaction_id IS NOT NULL AND t.id IS NOT NULL THEN 'released'
@@ -39,7 +43,7 @@ export async function listBorRecoveryReview(stationId: string, options: {
     evidence + `, selected AS (
       SELECT * FROM evidence WHERE ($2::text='all' OR state=$2::text)
         AND ($3::text='' OR strpos(lower(concat_ws(' ',xml_sequence,bor_seq_no,fp_id,trans_seq_no,
-          finish_local,finish_token,transaction_id,error_text,reason,source_hash)),lower($3::text))>0)
+          finish_local,finish_token,transaction_id,error_text,reason,source_hash,fiscalization_reference,transaction_status)),lower($3::text))>0)
       ORDER BY finish_local DESC,bor_seq_no,source_hash,entry_no,detail_no
       LIMIT $4 OFFSET $5
     )

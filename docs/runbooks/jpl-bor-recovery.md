@@ -203,3 +203,8 @@ pump reset, live buffer clear, or direct fiscal API is exposed by this page.
 
 Manual recovery and release require separate actions. The configured station
 country/transport and normal receipt/queue policy remain authoritative.
+
+Error-27 corroboration is also mandatory at the fiscal release endpoint
+(`error27Corroborated: true`) if any linked BOR detail reports that error.
+The page checks linked evidence, including a different detail of the same sale.
+Both administrator and manager release endpoints enforce this check server-side.

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { conflictError } from '@/src/platform/web/api/api-error'
-import type { ValidatedBorManualReview } from '@/src/modules/forecourt/domain/borRecoveryReview'
+import { borDetailKey, selectManualBorDetails, resolveManualBorProcessingStatus, type ValidatedBorManualReview } from '@/src/modules/forecourt/domain/borRecoveryReview'
 import { queryAll, queryOne, txQuery, withTransaction } from '@/src/platform/db/postgres'
 import type { PoolClient } from 'pg'
 import { logger } from '@/src/shared/utils/logger'
@@ -317,31 +317,23 @@ export async function reviewStoredBorRecord(input: ValidatedBorManualReview & {
         WHERE station_id=$1 AND bor_seq_no=$2 AND source_hash=$3`,
       [stationId, borSeqNo, sourceHash],
     )
-    const detailKey = (entry: number, detail: number) => entry + ':' + detail
-    const outcomes = new Map(existing.rows.map(r => [detailKey(r.entry_no,r.detail_no), r.outcome]))
-    const selected = action === 'inspect' ? sales.filter(s => !outcomes.has(detailKey(s.entryNo,s.detailNo))) :
-      sales.filter(s => s.entryNo === entryNo && s.detailNo === detailNo)
-    if (action === 'recover') {
-      if (selected.length !== 1 || !outcomes.has(detailKey(entryNo!,detailNo!))) {
-        throw conflictError('Selected BOR detail is not staged for review; inspect the stored record first')
-      }
-      if (selected[0].errorText.trim().toLowerCase() === 'fuelling data used error' && !input.error27Corroborated) {
-        throw conflictError('Error 27 requires independent dispenser/totalizer and financial corroboration')
-      }
+    const outcomes = new Map(existing.rows.map(r => [borDetailKey(r.entry_no,r.detail_no), r.outcome]))
+    let selected: BorFuelSale[]
+    try {
+      selected = selectManualBorDetails(sales,outcomes,input)
+    } catch (error) {
+      throw conflictError(error instanceof Error ? error.message : 'Invalid selected BOR detail')
     }
     const results: Array<Outcome & { entryNo: number; detailNo: number }> = []
     for (const sale of selected) {
       const result = await reconcileSale(client, stationId, sale, mappings, station.timezone, policy)
       await saveEvidence(client, stationId, key, sale, result)
-      outcomes.set(detailKey(sale.entryNo,sale.detailNo), result.outcome)
+      outcomes.set(borDetailKey(sale.entryNo,sale.detailNo), result.outcome)
       results.push({ ...result, entryNo: sale.entryNo, detailNo: sale.detailNo })
     }
     // Do not reset or claim any other record. Preserve unresolved siblings in
     // the raw record, and never interpret a partial inspection as completion.
-    const states = sales.map(sale => outcomes.get(detailKey(sale.entryNo,sale.detailNo)))
-    const status = states.includes('conflict') ? 'failed' :
-      states.some(state => state == null) ? 'pending' :
-      states.some(state => state === 'review' || state === 'mapping_required') ? 'buffered' : 'processed'
+    const status = resolveManualBorProcessingStatus(sales,outcomes)
     await txQuery(client,
       `UPDATE forecourt_jpl_back_office_records SET processing_status=$4::text,
         replay_required=$4::text <> 'processed',
@@ -359,7 +351,8 @@ export async function reviewStoredBorRecord(input: ValidatedBorManualReview & {
         (id,station_id,bor_seq_no,source_hash,entry_no,detail_no,actor_id,action,review_reason,result)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
       [randomUUID(),stationId,borSeqNo,sourceHash,entryNo,detailNo,actorId,action,reviewReason,
-        JSON.stringify({ results, status, error27Corroborated: input.error27Corroborated })],
+        JSON.stringify({ results, status, financialEvidenceVerified: action === 'recover',
+          historicalMappingVerified: action === 'recover', error27Corroborated: input.error27Corroborated })],
     )
     return { results, processingStatus: status }
   })

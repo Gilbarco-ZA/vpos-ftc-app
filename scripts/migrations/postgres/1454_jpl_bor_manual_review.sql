@@ -21,3 +21,8 @@ CREATE TABLE IF NOT EXISTS forecourt_jpl_bor_manual_reviews (
 );
 CREATE INDEX IF NOT EXISTS idx_jpl_bor_manual_review_source
   ON forecourt_jpl_bor_manual_reviews(station_id, bor_seq_no, source_hash, created_at DESC);
+
+-- Both fiscal-release evidence checks and the review page use this lookup.
+CREATE INDEX IF NOT EXISTS idx_jpl_bor_recovery_transaction
+  ON forecourt_jpl_bor_fuel_recovery(station_id, transaction_id)
+  WHERE transaction_id IS NOT NULL;

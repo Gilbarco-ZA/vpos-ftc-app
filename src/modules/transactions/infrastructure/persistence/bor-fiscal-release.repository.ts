@@ -9,6 +9,7 @@ type ReleaseInput = {
   actorId: string
   fiscalEvidenceReference: string
   reviewReason: string
+  error27Corroborated: boolean
 }
 
 type HeldRow = {
@@ -83,6 +84,10 @@ export async function releaseReviewedBorTransactionRepo(input: ReleaseInput) {
       [stationId, transactionId, row.total_amount, row.volume],
     )
     if (!evidence.rows.length) throw conflictError('Durable BOR recovery evidence is missing')
+    if (evidence.rows.some(e => String(e.error_text ?? '').trim().toLowerCase() === 'fuelling data used error') &&
+        input.error27Corroborated !== true) {
+      throw conflictError('Error 27 requires independent dispenser/totalizer and financial corroboration before fiscal release')
+    }
     const first = evidence.rows[0]
     const token = first.finish_token
     const fp = row.doms_fp_id

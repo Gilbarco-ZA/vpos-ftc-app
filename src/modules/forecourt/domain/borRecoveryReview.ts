@@ -21,6 +21,7 @@ export type BorReviewRow = {
   unit_price: string
   till_type: string
   error_text: string | null
+  has_error27: boolean
   outcome: string
   reason: string | null
   transaction_id: string | null
@@ -109,4 +110,35 @@ export function validateBorManualReview(input: BorManualReviewInput): ValidatedB
     detailNo: action === 'recover' ? Number(input.detailNo) : null,
     error27Corroborated: input.error27Corroborated === true,
   }
+}
+
+export type BorIndexedOutcome = 'matched' | 'recovered' | 'review' | 'conflict' | 'mapping_required'
+export const borDetailKey = (entry: number, detail: number) => entry + ':' + detail
+
+export function selectManualBorDetails<T extends { entryNo: number; detailNo: number; errorText: string }>(
+  sales: readonly T[],
+  outcomes: ReadonlyMap<string, BorIndexedOutcome>,
+  input: ValidatedBorManualReview,
+): T[] {
+  if (input.action === 'inspect') {
+    return sales.filter(sale => !outcomes.has(borDetailKey(sale.entryNo,sale.detailNo)))
+  }
+  const selected = sales.filter(sale => sale.entryNo === input.entryNo && sale.detailNo === input.detailNo)
+  if (selected.length !== 1 || !outcomes.has(borDetailKey(input.entryNo!,input.detailNo!))) {
+    throw new Error('Selected BOR detail is not staged for review; inspect the stored record first')
+  }
+  if (selected[0].errorText.trim().toLowerCase() === 'fuelling data used error' && !input.error27Corroborated) {
+    throw new Error('Error 27 requires independent dispenser/totalizer and financial corroboration')
+  }
+  return selected
+}
+
+export function resolveManualBorProcessingStatus(
+  sales: readonly { entryNo: number; detailNo: number }[],
+  outcomes: ReadonlyMap<string, BorIndexedOutcome>,
+): 'failed' | 'pending' | 'buffered' | 'processed' {
+  const states = sales.map(sale => outcomes.get(borDetailKey(sale.entryNo,sale.detailNo)))
+  return states.includes('conflict') ? 'failed' :
+    states.some(state => state == null) ? 'pending' :
+    states.some(state => state === 'review' || state === 'mapping_required') ? 'buffered' : 'processed'
 }
