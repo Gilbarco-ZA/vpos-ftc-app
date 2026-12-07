@@ -1,4 +1,5 @@
 import { txQuery, withTransaction } from '@/src/platform/db/postgres'
+import { conflictError } from '@/src/platform/web/api/api-error'
 import { buildForecourtTransactionCorrelationLockKey } from '@/src/modules/transactions/infrastructure/forecourtTransactionCorrelation'
 import { ensureTransactionFuelLineInTransaction } from './transaction-write.repository'
 
@@ -34,7 +35,7 @@ export async function releaseReviewedBorTransactionRepo(input: ReleaseInput) {
       client, 'SELECT pump_number, nozzle_number FROM transactions WHERE station_id = $1 AND id = $2',
       [stationId, transactionId],
     )
-    if (!initial.rows[0]) throw new Error('Transaction not found')
+    if (!initial.rows[0]) throw conflictError('Transaction not found')
     await txQuery(client, 'SELECT pg_advisory_xact_lock(hashtext($1))', [
       buildForecourtTransactionCorrelationLockKey({
         stationId, pumpNumber: initial.rows[0].pump_number, nozzleNumber: initial.rows[0].nozzle_number,
@@ -58,7 +59,7 @@ export async function releaseReviewedBorTransactionRepo(input: ReleaseInput) {
         WHERE t.station_id = $1 AND t.id = $2 FOR UPDATE OF t`,
       [stationId, transactionId],
     )).rows[0]
-    if (!row) throw new Error('Transaction not found')
+    if (!row) throw conflictError('Transaction not found')
     const prior = (await txQuery<{ released_at: string }>(client,
       'SELECT released_at FROM forecourt_jpl_bor_fiscal_releases WHERE station_id=$1 AND transaction_id=$2',
       [stationId, transactionId],
@@ -69,7 +70,7 @@ export async function releaseReviewedBorTransactionRepo(input: ReleaseInput) {
         row.pump_number !== initial.rows[0].pump_number || row.nozzle_number !== initial.rows[0].nozzle_number ||
         !Number.isFinite(Number(row.total_amount)) || Number(row.total_amount) <= 0 ||
         !Number.isFinite(Number(row.volume)) || Number(row.volume) <= 0) {
-      throw new Error('Transaction is not an eligible held BOR sale or has prior fiscal evidence')
+      throw conflictError('Transaction is not an eligible held BOR sale or has prior fiscal evidence')
     }
 
     // Verify the raw BOR evidence, exact finish identity and financial values,
@@ -81,7 +82,7 @@ export async function releaseReviewedBorTransactionRepo(input: ReleaseInput) {
                WHERE station_id=$1 AND transaction_id=$2`,
       [stationId, transactionId, row.total_amount, row.volume],
     )
-    if (!evidence.rows.length) throw new Error('Durable BOR recovery evidence is missing')
+    if (!evidence.rows.length) throw conflictError('Durable BOR recovery evidence is missing')
     const first = evidence.rows[0]
     const token = first.finish_token
     const fp = row.doms_fp_id
@@ -92,7 +93,7 @@ export async function releaseReviewedBorTransactionRepo(input: ReleaseInput) {
         evidence.rows.some(e => !e.same_values || e.finish_token !== token || e.fp_id !== fp ||
           e.trans_seq_no !== row.doms_trans_seq_no ||
           !['no error','fuelling data used error'].includes(String(e.error_text ?? '').trim().toLowerCase()))) {
-      throw new Error('BOR evidence disagrees with canonical sale or contains an unsupported error')
+      throw conflictError('BOR evidence disagrees with canonical sale or contains an unsupported error')
     }
     const duplicate = await txQuery(client,
       `SELECT id FROM transactions
@@ -103,7 +104,7 @@ export async function releaseReviewedBorTransactionRepo(input: ReleaseInput) {
         LIMIT 1`,
       [stationId, transactionId, identities, fp, row.doms_trans_seq_no],
     )
-    if (duplicate.rows.length) throw new Error('Another transaction may own the same physical sale')
+    if (duplicate.rows.length) throw conflictError('Another transaction may own the same physical sale')
     const legacy = await txQuery(client,
       `SELECT other.id FROM transactions other JOIN transactions held ON held.station_id=other.station_id
         WHERE held.station_id=$1 AND held.id=$2 AND other.id<>held.id
@@ -114,7 +115,7 @@ export async function releaseReviewedBorTransactionRepo(input: ReleaseInput) {
         LIMIT 1`,
       [stationId, transactionId],
     )
-    if (legacy.rows.length) throw new Error('Possible matching non-JPL transaction requires reconciliation before release')
+    if (legacy.rows.length) throw conflictError('Possible matching non-JPL transaction requires reconciliation before release')
 
     // Use the ordinary fuel-line builder, but only after verifying that the
     // captured nozzle still belongs to this pump and has a mapped product.
@@ -127,9 +128,9 @@ export async function releaseReviewedBorTransactionRepo(input: ReleaseInput) {
           AND p.pump_number=$3 AND n.nozzle_number=$4`,
       [stationId, row.nozzle_id, row.pump_number, row.nozzle_number],
     )
-    if (mapping.rows.length !== 1) throw new Error('Recovered fuel mapping is no longer unique')
+    if (mapping.rows.length !== 1) throw conflictError('Recovered fuel mapping is no longer unique')
     const lineResult = await ensureTransactionFuelLineInTransaction(client, stationId, transactionId)
-    if (lineResult.reason === 'no-fuel-mapping') throw new Error('Normal fiscal fuel line could not be prepared')
+    if (lineResult.reason === 'no-fuel-mapping') throw conflictError('Normal fiscal fuel line could not be prepared')
     const lines = await txQuery<{ valid: boolean }>(client,
       `SELECT (product_id=$2::uuid AND quantity=$3::numeric AND
                ABS(quantity*unit_price-$4::numeric)<=0.01) AS valid
@@ -137,7 +138,7 @@ export async function releaseReviewedBorTransactionRepo(input: ReleaseInput) {
       [transactionId, mapping.rows[0].id, row.volume, row.total_amount],
     )
     if (lines.rows.length !== 1 || lines.rows[0].valid !== true) {
-      throw new Error('Recovered fuel line does not match reviewed product, volume and amount')
+      throw conflictError('Recovered fuel line does not match reviewed product, volume and amount')
     }
 
     // No direct fiscal request, receipt, queue job or inventory movement.
@@ -158,7 +159,7 @@ export async function releaseReviewedBorTransactionRepo(input: ReleaseInput) {
         WHERE station_id=$1 AND id=$2 AND status='RECOVERY_REVIEW' AND bor_recovery_hold IS TRUE`,
       [stationId, transactionId],
     )
-    if (updated.rowCount !== 1) throw new Error('Recovery hold changed during approval')
+    if (updated.rowCount !== 1) throw conflictError('Recovery hold changed during approval')
     return { transactionId, alreadyReleased: false, status: 'PENDING' }
   })
 }

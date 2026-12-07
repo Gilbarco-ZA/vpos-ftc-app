@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { conflictError } from '@/src/platform/web/api/api-error'
+import type { ValidatedBorManualReview } from '@/src/modules/forecourt/domain/borRecoveryReview'
 import { queryAll, queryOne, txQuery, withTransaction } from '@/src/platform/db/postgres'
 import type { PoolClient } from 'pg'
 import { logger } from '@/src/shared/utils/logger'
@@ -38,6 +40,16 @@ const readPolicy = (): Policy => ({
   supervised: parseModes(process.env.VPOS_JPL_BOR_RECOVERY_SUPERVISED_SM_IDS),
   unsupervised: parseModes(process.env.VPOS_JPL_BOR_RECOVERY_UNSUPERVISED_SM_IDS),
 })
+
+export function getBorRecoveryReviewConfiguration() {
+  const policy = readPolicy()
+  return {
+    configurationReady: Boolean(policy.systemNumber && policy.controllerStationId &&
+      (policy.supervised.size || policy.unsupervised.size) &&
+      ![...policy.supervised].some(mode => policy.unsupervised.has(mode))),
+    automaticImportEnabled: policy.importEnabled,
+  }
+}
 
 function resolveMode(sale: BorFuelSale, policy: Policy): Mode | null {
   const sup = policy.supervised.has(sale.serviceMode)
@@ -260,4 +272,95 @@ export async function runBorRecoveryBatch(input: { stationId: string; canContinu
     }
   }
   return processed
+}
+
+/**
+ * Manual recovery is scoped to one stored inbox key and (for recover) one
+ * staged fuel detail. It shares the same parser, identity, mapping, advisory
+ * lock and canonical HOLD insertion as the background worker.
+ */
+export async function reviewStoredBorRecord(input: ValidatedBorManualReview & {
+  stationId: string
+  actorId: string
+}) {
+  const { stationId, actorId, action, borSeqNo, sourceHash, entryNo, detailNo, reviewReason } = input
+  const configured = readPolicy()
+  // An operator may explicitly reconstruct one reviewed detail even while
+  // automatic import is disabled. Controller identity/mode checks remain.
+  const policy: Policy = {
+    ...configured,
+    importEnabled: action === 'recover',
+    error27HoldEnabled: action === 'recover' && input.error27Corroborated,
+  }
+  const station = await queryOne<{ timezone: string | null }>(
+    'SELECT timezone FROM fuel_stations WHERE id=$1', [stationId],
+  )
+  if (!station) throw conflictError('Station configuration is missing')
+  const mappings = action === 'recover' ? await getJplPumpMappings(stationId) : new Map<number, PumpMapping>()
+  return await withTransaction(async client => {
+    const key = { bor_seq_no: borSeqNo, source_hash: sourceHash }
+    const raw = await txQuery<InboxRow>(client,
+      `SELECT bor_seq_no, source_hash, bor_data FROM forecourt_jpl_back_office_records
+        WHERE station_id=$1 AND bor_seq_no=$2 AND source_hash=$3
+          AND bor_format_id IN ('05','05H') FOR UPDATE`,
+      [stationId, borSeqNo, sourceHash],
+    )
+    if (!raw.rows[0]) throw conflictError('Stored format-05 BOR record was not found at this station')
+    let sales: BorFuelSale[]
+    try {
+      sales = parseBorFuelXml(raw.rows[0].bor_data ?? '')
+    } catch (error) {
+      throw conflictError(error instanceof Error ? error.message : 'Invalid stored BOR XML')
+    }
+    const existing = await txQuery<{ entry_no: number; detail_no: number; outcome: Outcome['outcome'] }>(
+      client, `SELECT entry_no, detail_no, outcome FROM forecourt_jpl_bor_fuel_recovery
+        WHERE station_id=$1 AND bor_seq_no=$2 AND source_hash=$3`,
+      [stationId, borSeqNo, sourceHash],
+    )
+    const detailKey = (entry: number, detail: number) => entry + ':' + detail
+    const outcomes = new Map(existing.rows.map(r => [detailKey(r.entry_no,r.detail_no), r.outcome]))
+    const selected = action === 'inspect' ? sales.filter(s => !outcomes.has(detailKey(s.entryNo,s.detailNo))) :
+      sales.filter(s => s.entryNo === entryNo && s.detailNo === detailNo)
+    if (action === 'recover') {
+      if (selected.length !== 1 || !outcomes.has(detailKey(entryNo!,detailNo!))) {
+        throw conflictError('Selected BOR detail is not staged for review; inspect the stored record first')
+      }
+      if (selected[0].errorText.trim().toLowerCase() === 'fuelling data used error' && !input.error27Corroborated) {
+        throw conflictError('Error 27 requires independent dispenser/totalizer and financial corroboration')
+      }
+    }
+    const results: Array<Outcome & { entryNo: number; detailNo: number }> = []
+    for (const sale of selected) {
+      const result = await reconcileSale(client, stationId, sale, mappings, station.timezone, policy)
+      await saveEvidence(client, stationId, key, sale, result)
+      outcomes.set(detailKey(sale.entryNo,sale.detailNo), result.outcome)
+      results.push({ ...result, entryNo: sale.entryNo, detailNo: sale.detailNo })
+    }
+    // Do not reset or claim any other record. Preserve unresolved siblings in
+    // the raw record, and never interpret a partial inspection as completion.
+    const states = sales.map(sale => outcomes.get(detailKey(sale.entryNo,sale.detailNo)))
+    const status = states.includes('conflict') ? 'failed' :
+      states.some(state => state == null) ? 'pending' :
+      states.some(state => state === 'review' || state === 'mapping_required') ? 'buffered' : 'processed'
+    await txQuery(client,
+      `UPDATE forecourt_jpl_back_office_records SET processing_status=$4::text,
+        replay_required=$4::text <> 'processed',
+        process_attempts=process_attempts+1,
+        processed_at=CASE WHEN $4::text='processed' THEN NOW() ELSE NULL END,
+        next_process_at=CASE WHEN $4::text='buffered' THEN NOW()+INTERVAL '15 minutes' ELSE NULL END,
+        processing_error=CASE WHEN $4::text='failed' THEN 'See BOR fuel recovery evidence' ELSE NULL END,
+        last_replayed_at=NOW(), updated_at=NOW()
+        WHERE station_id=$1 AND bor_seq_no=$2 AND source_hash=$3`,
+      [stationId, borSeqNo, sourceHash, status],
+    )
+    // Audit and any reconstructed transaction commit atomically.
+    await txQuery(client,
+      `INSERT INTO forecourt_jpl_bor_manual_reviews
+        (id,station_id,bor_seq_no,source_hash,entry_no,detail_no,actor_id,action,review_reason,result)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
+      [randomUUID(),stationId,borSeqNo,sourceHash,entryNo,detailNo,actorId,action,reviewReason,
+        JSON.stringify({ results, status, error27Corroborated: input.error27Corroborated })],
+    )
+    return { results, processingStatus: status }
+  })
 }

@@ -1,4 +1,5 @@
 import type { SessionUser } from '@/src/shared/types'
+import { badRequestError, forbiddenError } from '@/src/platform/web/api/api-error'
 import { releaseReviewedBorTransactionRepo } from '@/src/modules/transactions/infrastructure/persistence/bor-fiscal-release.repository'
 
 export type ReleaseReviewedBorTransactionInput = {
@@ -13,10 +14,11 @@ export type ReleaseReviewedBorTransactionInput = {
 }
 
 export async function releaseReviewedBorTransaction(input: ReleaseReviewedBorTransactionInput, user: SessionUser) {
+  if (user.role !== 'administrator' && user.role !== 'manager') throw forbiddenError()
   if (input?.confirmRelease !== 'RELEASE_BOR_TO_COUNTRY_FISCALIZATION' ||
       input.noPriorFiscalizationVerified !== true || input.financialEvidenceVerified !== true ||
       input.historicalMappingAndTaxVerified !== true || input.customerAndInventoryReviewed !== true) {
-    throw new Error('Explicit historical, customer, financial, mapping, inventory and fiscal evidence review is required')
+    throw badRequestError('Explicit historical, customer, financial, mapping, inventory and fiscal evidence review is required')
   }
   const transactionId = String(input.transactionId ?? '').trim()
   const fiscalEvidenceReference = String(input.fiscalEvidenceReference ?? '').trim()
@@ -24,7 +26,7 @@ export async function releaseReviewedBorTransaction(input: ReleaseReviewedBorTra
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(transactionId) ||
       !fiscalEvidenceReference || fiscalEvidenceReference.length > 500 ||
       !reviewReason || reviewReason.length > 1000) {
-    throw new Error('A transaction UUID, external fiscal reconciliation reference and review reason are required')
+    throw badRequestError('A transaction UUID, external fiscal reconciliation reference and review reason are required')
   }
   return await releaseReviewedBorTransactionRepo({
     stationId: user.stationId, actorId: user.id, transactionId, fiscalEvidenceReference, reviewReason,

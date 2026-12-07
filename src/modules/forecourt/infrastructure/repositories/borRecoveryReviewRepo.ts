@@ -1,0 +1,70 @@
+import { queryAll, queryOne } from '@/src/platform/db/postgres'
+import type { BorRecoveryFilter, BorRecoveryReviewData, BorRecoveryState, BorReviewRow, UnindexedBorRow } from '@/src/modules/forecourt/domain/borRecoveryReview'
+import { getBorRecoveryReviewConfiguration } from '@/src/modules/forecourt/infrastructure/jpl/borRecovery'
+
+// Only station-scoped summaries and selected sale evidence are exposed, never
+// the raw controller XML, PAN/payment payloads or another station's data.
+const evidence = `WITH evidence AS (
+  SELECT e.bor_seq_no,e.source_hash,e.entry_no,e.detail_no,e.xml_sequence,e.fp_id,e.trans_seq_no,
+    e.finish_token,TO_CHAR(e.finish_local,'YYYY-MM-DD HH24:MI:SS') AS finish_local,
+    e.system_number,e.controller_station_id,e.service_mode,e.grade_id,e.grade_option,
+    e.amount::text,e.volume::text,e.unit_price::text,e.till_type,e.error_text,e.outcome,e.reason,
+    e.transaction_id,t.status AS transaction_status,t.fiscalization_reference,
+    CASE WHEN t.deleted_at IS NOT NULL THEN 'attention'
+         WHEN r.transaction_id IS NOT NULL AND t.id IS NOT NULL THEN 'released'
+         WHEN t.bor_recovery_hold IS TRUE AND t.status='RECOVERY_REVIEW' THEN 'held'
+         WHEN e.outcome='matched' AND t.id IS NOT NULL THEN 'matched'
+         ELSE 'attention' END AS state,
+    r.released_at::text,r.released_by::text,r.fiscal_evidence_reference,r.review_reason AS release_reason
+  FROM forecourt_jpl_bor_fuel_recovery e
+  LEFT JOIN transactions t ON t.station_id=e.station_id AND t.id=e.transaction_id
+  LEFT JOIN forecourt_jpl_bor_fiscal_releases r ON r.station_id=e.station_id AND r.transaction_id=t.id
+  WHERE e.station_id=$1
+)`
+const unindexed = `FROM forecourt_jpl_back_office_records b
+  WHERE b.station_id=$1 AND b.bor_format_id IN ('05','05H')
+    AND NOT EXISTS (SELECT 1 FROM forecourt_jpl_bor_fuel_recovery e
+      WHERE e.station_id=b.station_id AND e.bor_seq_no=b.bor_seq_no AND e.source_hash=b.source_hash)`
+
+export async function listBorRecoveryReview(stationId: string, options: {
+  state?: string | null; q?: string | null; page?: string | null
+}): Promise<BorRecoveryReviewData> {
+  const filter: BorRecoveryFilter = ['attention','held','released','matched','all'].includes(options.state ?? '')
+    ? options.state as BorRecoveryFilter : 'attention'
+  const q = String(options.q ?? '').trim().slice(0,100)
+  const requested = Number(options.page ?? '1')
+  const page = Number.isSafeInteger(requested) ? Math.max(1,Math.min(2000,requested)) : 1
+  const pageSize = 50
+  const rows = await queryAll<BorReviewRow>(
+    evidence + `, selected AS (
+      SELECT * FROM evidence WHERE ($2::text='all' OR state=$2::text)
+        AND ($3::text='' OR strpos(lower(concat_ws(' ',xml_sequence,bor_seq_no,fp_id,trans_seq_no,
+          finish_local,finish_token,transaction_id,error_text,reason,source_hash)),lower($3::text))>0)
+      ORDER BY finish_local DESC,bor_seq_no,source_hash,entry_no,detail_no
+      LIMIT $4 OFFSET $5
+    )
+    SELECT selected.*,a.created_at::text AS last_review_at,a.actor_id::text AS last_review_by,
+      a.review_reason AS last_review_reason
+    FROM selected LEFT JOIN LATERAL (
+      SELECT created_at,actor_id,review_reason FROM forecourt_jpl_bor_manual_reviews m
+      WHERE m.station_id=$1 AND m.bor_seq_no=selected.bor_seq_no AND m.source_hash=selected.source_hash
+        AND (m.action='inspect' OR (m.entry_no=selected.entry_no AND m.detail_no=selected.detail_no))
+      ORDER BY created_at DESC,id DESC LIMIT 1
+    ) a ON TRUE
+    ORDER BY selected.finish_local DESC,selected.bor_seq_no,selected.source_hash,selected.entry_no,selected.detail_no`,
+    [stationId,filter,q,pageSize+1,(page-1)*pageSize],
+  )
+  const groups = await queryAll<{ state: BorRecoveryState; count: string }>(
+    evidence + ' SELECT state,COUNT(*)::text AS count FROM evidence GROUP BY state', [stationId],
+  )
+  const counts: Record<BorRecoveryState, number> = { attention:0,held:0,released:0,matched:0 }
+  for (const row of groups) counts[row.state]=Number(row.count)
+  const unindexedCount = await queryOne<{ count: string }>('SELECT COUNT(*)::text AS count '+unindexed,[stationId])
+  const unindexedRows = await queryAll<UnindexedBorRow>(
+    `SELECT b.bor_seq_no,b.source_hash,b.collected_at::text,b.processing_status,b.processing_error,b.process_attempts
+      `+unindexed+` AND ($2::text='' OR strpos(lower(concat_ws(' ',b.bor_seq_no,b.source_hash,b.processing_error)),lower($2::text))>0)
+      ORDER BY b.collected_at DESC,b.bor_seq_no,b.source_hash LIMIT 20`, [stationId,q],
+  )
+  return { rows:rows.slice(0,pageSize),hasMore:rows.length>pageSize,page,counts,
+    unindexedCount:Number(unindexedCount?.count ?? 0),unindexedRows,...getBorRecoveryReviewConfiguration() }
+}
