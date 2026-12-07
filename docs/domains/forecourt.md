@@ -42,3 +42,5 @@ Compatibility exports under `src/shared/forecourt/` should be reduced over time.
 - Live field validation is required before declaring deployment readiness.
 
 Core implementation work recorded in the historical DOMS checklist is complete. External validation, approval, and deferred scope are classified in [`../../DOMS_REMAINING_WORK.json`](../../DOMS_REMAINING_WORK.json).
+
+The Forecourt Setup PSS verification card uses an authenticated, station-scoped read-only reconciliation projection for Administrator and Manager users. Full reconciliation evidence, remediation, XML import and administrative configuration links remain administrator-only. Verification must not report success if any input request fails or the reconciliation response is missing.

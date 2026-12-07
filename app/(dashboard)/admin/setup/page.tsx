@@ -389,7 +389,7 @@ export default function SetupWizardPage() {
         ) : null}
       </div>
 
-      <PssConfigurationVerification compact />
+      <PssConfigurationVerification compact canAdminister />
 
       <SetupOverviewSection
         steps={setupSteps}

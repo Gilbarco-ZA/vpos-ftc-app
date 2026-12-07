@@ -37,7 +37,11 @@ const defaultCounts: SetupCounts = {
   nozzles: 0,
 }
 
-export default function ForecourtSetupClient() {
+export default function ForecourtSetupClient({
+  canAdminister,
+}: {
+  canAdminister: boolean
+}) {
   const [counts, setCounts] = useState<SetupCounts>(defaultCounts)
   const [currentStep, setCurrentStep] = useState(0)
   const [isLoading, setIsLoading] = useState(true)
@@ -71,10 +75,14 @@ export default function ForecourtSetupClient() {
         title: 'Products',
         description: 'Ensure at least one product exists for tank assignments.',
         required: (data) => data.products > 0,
-        action: (
+        action: canAdminister ? (
           <Button asChild variant="secondary">
             <Link href="/admin/products">View products</Link>
           </Button>
+        ) : (
+          <p className="text-xs text-[var(--text-muted)]">
+            Contact an administrator to manage products.
+          </p>
         ),
       },
       {
@@ -111,7 +119,7 @@ export default function ForecourtSetupClient() {
         ),
       },
     ],
-    [],
+    [canAdminister],
   )
 
   const activeStep = steps[currentStep]
@@ -144,7 +152,7 @@ export default function ForecourtSetupClient() {
         }
       />
 
-      <PssConfigurationVerification />
+      <PssConfigurationVerification canAdminister={canAdminister} />
 
       <Card>
         <CardContent className="space-y-4">
@@ -245,9 +253,11 @@ export default function ForecourtSetupClient() {
                 <Button asChild variant="secondary">
                   <Link href="/settings/pumps">Pumps</Link>
                 </Button>
-                <Button asChild variant="secondary">
-                  <Link href="/admin/products">Products</Link>
-                </Button>
+                {canAdminister ? (
+                  <Button asChild variant="secondary">
+                    <Link href="/admin/products">Products</Link>
+                  </Button>
+                ) : null}
                 <Button asChild variant="secondary">
                   <Link href="/setup/forecourt/pricing">Scheduled prices</Link>
                 </Button>

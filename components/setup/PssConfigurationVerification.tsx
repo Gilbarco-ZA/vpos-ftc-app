@@ -6,6 +6,8 @@ import { CheckCircle2, RefreshCw, TriangleAlert } from 'lucide-react'
 
 import { STATUS_VARIANT } from '@/src/shared/status/ui'
 
+import { verificationResponseError } from '@/components/setup/verification-response-error'
+
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -104,8 +106,10 @@ function Metric({
 
 export default function PssConfigurationVerification({
   compact = false,
+  canAdminister = false,
 }: {
   compact?: boolean
+  canAdminister?: boolean
 }) {
   const [xml, setXml] = useState<PssXmlStatus | null>(null)
   const [reconciliation, setReconciliation] = useState<Reconciliation | null>(
@@ -118,11 +122,14 @@ export default function PssConfigurationVerification({
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
+    setXml(null)
+    setReconciliation(null)
+    setCounts(null)
     try {
       const [xmlResponse, reconciliationResponse, countsResponse] =
         await Promise.all([
           fetch('/api/admin/integrations/pss-xml', { cache: 'no-store' }),
-          fetch('/api/admin/forecourt/reconciliation', { cache: 'no-store' }),
+          fetch('/api/setup/forecourt/verification', { cache: 'no-store' }),
           fetch('/api/setup/forecourt', { cache: 'no-store' }),
         ])
       const [xmlBody, reconciliationBody, countsBody] = await Promise.all([
@@ -130,17 +137,15 @@ export default function PssConfigurationVerification({
         reconciliationResponse.json().catch(() => ({})),
         countsResponse.json().catch(() => ({})),
       ])
-      if (!xmlResponse.ok)
-        throw new Error(
-          xmlBody?.error || 'Failed to load PSS Configurator data',
-        )
-      if (!reconciliationResponse.ok)
-        throw new Error(
-          reconciliationBody?.error || 'Failed to verify FTC mappings',
-        )
-      if (!countsResponse.ok)
-        throw new Error(countsBody?.error || 'Failed to load FTC setup counts')
-      setXml(xmlBody?.data ?? null)
+      const failure =
+        verificationResponseError(xmlResponse, xmlBody, 'Failed to load PSS Configurator data') ??
+        verificationResponseError(reconciliationResponse, reconciliationBody, 'Failed to verify FTC mappings') ??
+        verificationResponseError(countsResponse, countsBody, 'Failed to load FTC setup counts')
+      if (failure) throw new Error(failure)
+      if (!xmlBody?.data || !reconciliationBody?.data || !countsBody?.data) {
+        throw new Error('Verification returned an incomplete response. Please retry.')
+      }
+      setXml(xmlBody.data)
       setReconciliation(reconciliationBody?.data ?? null)
       setCounts(countsBody?.data ?? null)
     } catch (err) {
@@ -179,7 +184,10 @@ export default function PssConfigurationVerification({
   )
   const blocking = ftc?.unresolvedBlockingIssueCount ?? 0
   const verified = Boolean(
+    !loading &&
+    !error &&
     pss &&
+    reconciliation &&
     countsMatch &&
     blocking === 0 &&
     reconciliation?.severity !== 'error',
@@ -316,18 +324,22 @@ export default function PssConfigurationVerification({
         )}
 
         <div className="flex flex-wrap gap-2 border-t border-border pt-3">
-          <Button asChild variant="secondary">
-            <Link href="/admin/setup">Import or review config.xml</Link>
-          </Button>
+          {canAdminister ? (
+            <Button asChild variant="secondary">
+              <Link href="/admin/setup">Import or review config.xml</Link>
+            </Button>
+          ) : null}
           <Button asChild variant="secondary">
             <Link href="/settings/pumps">Review pumps</Link>
           </Button>
           <Button asChild variant="secondary">
             <Link href="/settings/tanks">Review tanks</Link>
           </Button>
-          <Button asChild variant="secondary">
-            <Link href="/admin/forecourt">Open full reconciliation</Link>
-          </Button>
+          {canAdminister ? (
+            <Button asChild variant="secondary">
+              <Link href="/admin/forecourt">Open full reconciliation</Link>
+            </Button>
+          ) : null}
         </div>
       </CardContent>
     </Card>
