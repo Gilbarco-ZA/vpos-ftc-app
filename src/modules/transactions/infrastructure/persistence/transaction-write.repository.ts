@@ -341,11 +341,11 @@ const seedMissingFuelLine = async (
   ])
 }
 
-export async function ensureTransactionFuelLineRepo(
+export async function ensureTransactionFuelLineInTransaction(
+  client: Parameters<Parameters<typeof withTransaction>[0]>[0],
   stationId: string,
   transactionId: string,
 ) {
-  return await withTransaction(async (client) => {
     const transaction = await txQuery<TransactionForUpdateRow>(
       client,
       getTransactionForUpdateSql,
@@ -392,7 +392,15 @@ export async function ensureTransactionFuelLineRepo(
       inserted: true,
       productId: syntheticFuelLine.productId,
     }
-  })
+}
+
+export async function ensureTransactionFuelLineRepo(
+  stationId: string,
+  transactionId: string,
+) {
+  return await withTransaction((client) =>
+    ensureTransactionFuelLineInTransaction(client, stationId, transactionId),
+  )
 }
 
 const resolveFuelSummaryState = (args: {

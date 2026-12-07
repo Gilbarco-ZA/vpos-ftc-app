@@ -22,7 +22,7 @@
     "fiscal:stub": "tsx scripts/fiscal-worker-stub.ts",
     "server:gen": "esbuild server.ts --bundle --platform=node --format=cjs --target=node22 --outfile=vpos-server.cjs --external:next",
     "proxy-sender-worker": "tsx scripts/proxy-sender-worker.ts",
-    "test:jpl-integrity": "tsx --test tests/forecourt/borXmlRecovery.test.ts tests/forecourt/jplTransactionIntegrityHotfix.test.ts tests/forecourt/jplSolicitedRequestGate.test.ts tests/forecourt/domsTransactionReplayPolicy.test.ts tests/forecourt/domsReplayConcurrency.test.ts",
+    "test:jpl-integrity": "tsx --test tests/forecourt/borXmlRecovery.test.ts tests/forecourt/jplTransactionIntegrityHotfix.test.ts tests/forecourt/jplSolicitedRequestGate.test.ts tests/forecourt/domsTransactionReplayPolicy.test.ts tests/forecourt/domsReplayConcurrency.test.ts tests/forecourt/domsTransactionIdentity.test.ts tests/forecourt/borFiscalReleasePolicy.test.mjs tests/forecourt/domsPayloadOwnerPersistencePolicy.test.mjs",
     "test:jpl-protocol": "node scripts/run-tests.mjs --match tests/runtime/jplProtocol.test.ts",
     "doms:jpl-sim": "tsx scripts/doms-jpl-simulator.ts",
     "doms:jpl-sim:validate": "tsx scripts/doms-jpl-sim-validate.ts",

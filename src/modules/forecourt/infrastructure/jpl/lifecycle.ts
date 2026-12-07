@@ -2643,6 +2643,12 @@ const startJplTcpAdapterInternal = async () => {
       }
       const requestEnvelope = prepareJplOutboundMessage(message ?? {})
       const reqName = String(requestEnvelope?.name ?? 'unknown')
+      // Reset Fp can finalize a sale from stale fuelling data (error 27).
+      // A status read cannot guarantee the pump stays idle until reset.
+      if (reqName === 'reset_Fp_req') {
+        logger.warn('[jplTcp] FTC pump reset blocked', { stationId, fpId: (requestEnvelope.data as Record<string, unknown> | undefined)?.FpId })
+        throw new Error('Pump reset is disabled through FTC; use approved controller maintenance when dispensing is stopped')
+      }
       if (['clear_BackOfficeRecord_req', 'clear_FcServiceMsg_req'].includes(reqName)) {
         if (!authorizedSpecialRecordClears.delete(message) || !isCurrentSession(client)) {
           throw new Error('Special-record clear blocked: durable collector and current session required')

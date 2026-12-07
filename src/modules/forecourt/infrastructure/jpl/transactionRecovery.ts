@@ -171,7 +171,9 @@ const completeCheckpointAsCleared = async (args: {
   row: TransactionCheckpointRow
   posId: string
 }) => {
+  if (!args.row.normalized_transaction_id) throw new Error('Missing durable recovery transaction owner')
   await forecourtJplReplayRepo.markTransactionCleared({
+    transactionId: args.row.normalized_transaction_id,
     stationId: args.row.station_id,
     sourceMode: args.row.source_mode,
     fpId: Number(args.row.fp_id),

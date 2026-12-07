@@ -33,8 +33,8 @@ pump clear, historical tank deduction, or live buffer checkpoint is synthesized.
 The database hold constraint prevents normal status/claim transitions while held.
 Do not automatically release the hold. Cross-check independent fiscal evidence,
 date/time, inventory and historical tax/product mappings before a reviewed
-operator reconciliation. No automatic release endpoint is included in this
-candidate; use a separately reviewed fiscal remediation procedure.
+operator reconciliation. No automatic fiscal release is performed. The reviewed administrator handoff
+below releases an individual held transaction into the normal country workflow.
 
 Read-only review (as the site's PostgreSQL account):
 
@@ -112,3 +112,56 @@ source regression is part of `tests/forecourt/borXmlRecovery.test.ts`; it does
 not substitute for PostgreSQL execution. The original SQL failure was confirmed
 on the lab CPB539; the corrected statement and end-to-end worker still require
 lab verification.
+
+## Reviewed fiscal handoff and prevention
+
+Migration 1453 records a single immutable-by-application release audit for each
+held transaction. The administrator-only POST endpoint
+`/api/admin/forecourt/transactions/recovery/release` accepts one transaction at a time:
+
+```json
+{
+  "transactionId": "<held transaction UUID>",
+  "confirmRelease": "RELEASE_BOR_TO_COUNTRY_FISCALIZATION",
+  "fiscalEvidenceReference": "<external fiscal/receipt reconciliation reference>",
+  "reviewReason": "<case-specific physical and financial evidence>",
+  "noPriorFiscalizationVerified": true,
+  "financialEvidenceVerified": true,
+  "historicalMappingAndTaxVerified": true,
+  "customerAndInventoryReviewed": true
+}
+```
+
+The operator must actually check the country fiscal service, including uncertain
+prior submissions, original customer/tax/product mapping and inventory before
+making these attestations. A local absence of fiscal records does not prove no
+external invoice exists. Error 27 requires independent dispenser/totalizer and
+financial corroboration. The transaction, approval audit and prepared normal
+fuel line are committed atomically; PENDING is picked up by the existing
+station-specific local Tanzania or proxy workers, including configured receipt
+ordering. No direct fiscal API, queue insert, controller command or historical
+tank deduction is issued by the release endpoint. No automatic backdating of
+fiscal documents is attempted; country-specific historic-sale handling must be
+qualified with the applicable fiscal service. Repeated approvals are idempotent.
+
+Error-27 records without a match are staged as review by default. Setting
+`VPOS_JPL_BOR_RECOVERY_ERROR27_HOLD=1` along with the explicit import configuration
+allows creation on HOLD only, not fiscal release. Unknown errors remain conflicts.
+Previously failed error records are not automatically reset. Never bulk reset
+failed rows or alter already fiscalized transactions to manufacture recovery.
+
+FTC pump reset is blocked at command and active request dispatch boundaries;
+use approved controller maintenance when dispensing is stopped. Emergency stop
+and clear-error commands remain distinct. No claim is made about other POS or
+controller reset sources. Live capture requires a valid finish timestamp, and
+raw ownership links only matching finish identities, not reused DEC4 sequences.
+Legacy controllers that omit finish tokens or explicit buffer lists must be
+qualified before release. Existing incorrect historical raw links are preserved
+for a separate reviewed repair, not silently reassigned.
+
+Before any fiscal release, apply migration 1453 and run the read-only PostgreSQL
+parse/type probe `scripts/diagnostics/jpl-bor-fiscal-release-prepare.sql` on the
+lab database. It PREPAREs the release, ownership and metadata statements without
+EXECUTE. It does not test transaction commit, fiscal service acceptance or
+end-to-end idempotency. The pump-session heuristic also rejects ambiguous or
+historical BOR ownership rather than mutating a recovered sale.

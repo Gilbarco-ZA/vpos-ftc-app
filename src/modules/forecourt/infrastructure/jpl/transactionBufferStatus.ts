@@ -93,7 +93,14 @@ export const getTransactionBufferEntries = (
   const data = unwrapData(response)
   const key = bufferStatusNames(sourceMode).list
   const entries = data?.[key]
-  return Array.isArray(entries) ? entries : []
+  if (!Array.isArray(entries)) throw new Error('Malformed DOMS transaction buffer: missing ' + key)
+  for (const entry of entries) {
+    const seq = entry?.TransSeqNo ?? entry?.transSeqNo ?? entry?.TransSeqNo_e ?? entry?.transSeqNo_e
+    if (!/^\d{1,4}$/.test(String(seq ?? '')) || Number(seq) <= 0) {
+      throw new Error('Malformed DOMS transaction buffer: invalid transaction sequence')
+    }
+  }
+  return entries
 }
 
 export const transactionBufferContains = (args: {
@@ -102,7 +109,7 @@ export const transactionBufferContains = (args: {
   transSeqNo: unknown
 }): boolean => {
   const expected = Number(args.transSeqNo)
-  if (!Number.isFinite(expected)) return false
+  if (!Number.isInteger(expected) || expected <= 0 || expected > 9999) throw new Error('Invalid transaction sequence for buffer verification')
 
   return getTransactionBufferEntries(args.sourceMode, args.response).some(
     (entry) => {
@@ -136,6 +143,13 @@ export const requestTransactionBufferStatusWithFallback = async (args: {
         }) as any,
       )
 
+      const data = unwrapData(response)
+      if (response?.name !== names.response ||
+          !/^\d{1,2}$/.test(String(data.FpId ?? '')) ||
+          Number(data.FpId) !== Number(fpId)) {
+        throw new Error('DOMS transaction buffer response family or pump mismatch')
+      }
+      getTransactionBufferEntries(sourceMode, response)
       preferredSubCodeStore()[sourceMode] = subCode
       return {
         response,

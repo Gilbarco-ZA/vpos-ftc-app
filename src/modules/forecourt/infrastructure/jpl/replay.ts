@@ -9,8 +9,6 @@ import type {
 
 import { getPostgresPoolDiagnostics } from '@/src/platform/db/postgres'
 import { logger } from '@/src/shared/utils/logger'
-import { shortenUUID } from '@/src/shared/utils/shortenUUID'
-import { uuidv4 } from '@/src/shared/utils/uuid'
 
 import {
   getSupervisedTxClearFields,
@@ -62,7 +60,6 @@ import { forecourtJplReplayRepo } from '@/src/modules/forecourt/infrastructure/r
 import { forecourtJplTransactionCheckpointRepo } from '@/src/modules/forecourt/infrastructure/repositories/forecourtJplTransactionCheckpointRepo'
 import { forecourtJplTransactionsRepo } from '@/src/modules/forecourt/infrastructure/repositories/forecourtJplTransactionsRepo'
 import { getForecourtRuntimeConfig } from '@/src/modules/forecourt/infrastructure/runtimeConfig'
-import { getStationLinkingWindowSecondsSafe } from '@/src/modules/transactions/infrastructure/linkingWindow'
 
 export type HandleNormalizedTransactionsFn = (
   stationId: string,
@@ -209,6 +206,7 @@ const resolveClearSeqNo = (args: {
 async function upsertTransactionFromNormalized(
   stationId: string,
   tx: {
+    transactionId: string
     fpId: string
     transSeqNo: string
     isSupported: boolean
@@ -220,22 +218,14 @@ async function upsertTransactionFromNormalized(
 ): Promise<void> {
   if (tx.moneyDue == null && tx.volume == null) return
 
-  const linkingWindowSeconds =
-    await getStationLinkingWindowSecondsSafe(stationId)
-  const newId = uuidv4()
-  const posReference = shortenUUID(newId)
-
   const pumpNumber = Number(tx.fpId)
-  if (!Number.isFinite(pumpNumber) || pumpNumber <= 0) return
+  if (!Number.isFinite(pumpNumber) || pumpNumber <= 0) throw new Error('Invalid DOMS pump for captured metadata')
 
-  await forecourtJplTransactionsRepo.upsertNormalizedBufferTransaction({
-    id: newId,
+  const updated = await forecourtJplTransactionsRepo.upsertNormalizedBufferTransaction({
+    transactionId: tx.transactionId,
     stationId,
-    pumpNumber,
     totalAmount: tx.moneyDue,
     volume: tx.volume,
-    posReference,
-    linkingWindowSeconds: linkingWindowSeconds ?? 0,
     sourceMode: tx.isSupported ? 'supervised' : 'unsupervised',
     fpId: pumpNumber,
     transSeqNo: Number(tx.transSeqNo),
@@ -255,6 +245,7 @@ async function upsertTransactionFromNormalized(
     cardLabel: tx.unattendedCapture?.cardLabel ?? null,
     cardPanMasked: tx.unattendedCapture?.cardPanMasked ?? null,
   })
+  if (!updated?.id) throw new Error('Durable DOMS metadata owner mismatch; refusing clear')
 }
 
 const checkpointErrorText = (err: unknown) => {
@@ -397,6 +388,7 @@ export const pullAndClearSupervisedTransactions = async (args: {
 
         markBufferRead('supervised', fpId, transSeqNo)
 
+        let capturedTransactionId: string | null = null
         let txData: any | null = null
         let clearFields: { Vol_e: string; Money_e: string } | null = null
 
@@ -545,12 +537,12 @@ export const pullAndClearSupervisedTransactions = async (args: {
             ],
           )
 
-          const captured = processed.some(
+          const captured = processed.find(
             (item) =>
               item.sourceMode === 'supervised' &&
               Number(item.domsFpId) === fpId &&
               item.transSeqNo === transSeqNo &&
-              item.persisted,
+              item.persisted && item.transactionId,
           )
 
           if (!captured) {
@@ -559,7 +551,10 @@ export const pullAndClearSupervisedTransactions = async (args: {
             )
           }
 
+          capturedTransactionId = captured.transactionId ?? null
+          if (!capturedTransactionId) throw new Error('Missing durable captured transaction UUID')
           await forecourtJplReplayRepo.markTransactionCaptured({
+            transactionId: capturedTransactionId,
             stationId,
             sourceMode: 'supervised',
             fpId,
@@ -589,12 +584,14 @@ export const pullAndClearSupervisedTransactions = async (args: {
           })
         }
 
+        if (!capturedTransactionId) throw new Error('Missing durable captured transaction UUID before clear')
         const clearSeqNo = resolveClearSeqNo({
           fallbackSeqNo: transSeqNo,
           txData,
           replayRow,
         })
 
+        if (Number(clearSeqNo) !== transSeqNo) throw new Error('DOMS read/clear sequence mismatch')
         const clearRequest = buildClearSupervisedTransactionRequest({
           fpId: fpId2,
           posId: currentPosId,
@@ -629,6 +626,7 @@ export const pullAndClearSupervisedTransactions = async (args: {
         markBufferCleared('supervised', fpId, transSeqNo)
 
         await forecourtJplReplayRepo.markTransactionCleared({
+          transactionId: capturedTransactionId,
           stationId,
           sourceMode: 'supervised',
           fpId,
@@ -955,15 +953,15 @@ export const pullAndClearUnsupervisedTransactions = async (args: {
           ],
         )
 
-        const captured = processed.some(
+        const captured = processed.find(
           (item) =>
             item.sourceMode === 'unsupervised' &&
             Number(item.domsFpId) === fpId &&
             item.transSeqNo === transSeqNo &&
-            item.persisted,
+            item.persisted && item.transactionId,
         )
 
-        if (!captured) {
+        if (!captured || !captured.transactionId) {
           throw new Error(
             `Refusing to clear unsupervised transaction before configured durable capture (fp=${fpId}, seq=${seq4})`,
           )
@@ -973,6 +971,7 @@ export const pullAndClearUnsupervisedTransactions = async (args: {
         // The row already exists from handleNormalizedTransactions; this conflict
         // update only supplements the DOMS unattended metadata before clear.
         await upsertTransactionFromNormalized(stationId, {
+          transactionId: captured.transactionId,
           fpId: String(fpId),
           transSeqNo: String(transSeqNo),
           isSupported: false,
@@ -1023,6 +1022,7 @@ export const pullAndClearUnsupervisedTransactions = async (args: {
 
         markBufferCleared('unsupervised', fpId, transSeqNo)
         await forecourtJplReplayRepo.markTransactionCleared({
+          transactionId: captured.transactionId,
           stationId,
           sourceMode: 'unsupervised',
           fpId,
