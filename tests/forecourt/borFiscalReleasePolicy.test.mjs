@@ -56,3 +56,9 @@ test('wire reset, reused raw ownership and malformed buffer fail closed', () => 
   assert.match(buffer, /if \(!Array\.isArray\(entries\)\) throw/)
   assert.match(buffer, /response\?\.name !== names\.response/)
 })
+
+test('late pump session cannot mutate a recovered historical owner', () => {
+  const handler = read('src/modules/pumps/infrastructure/transactionHandler.ts')
+  assert.match(handler, /existingJpl\.rows\.length > 1 \|\| existingJpl\.rows\.some\(row => row\.historical_bor\)/)
+  assert.match(release, /Possible matching non-JPL transaction requires reconciliation before release/)
+})

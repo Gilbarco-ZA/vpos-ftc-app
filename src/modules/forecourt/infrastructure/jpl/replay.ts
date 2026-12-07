@@ -9,7 +9,6 @@ import type {
 
 import { getPostgresPoolDiagnostics } from '@/src/platform/db/postgres'
 import { logger } from '@/src/shared/utils/logger'
-import { shortenUUID } from '@/src/shared/utils/shortenUUID'
 
 import {
   getSupervisedTxClearFields,

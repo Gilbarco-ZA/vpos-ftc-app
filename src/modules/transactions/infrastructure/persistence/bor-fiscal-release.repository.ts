@@ -104,6 +104,17 @@ export async function releaseReviewedBorTransactionRepo(input: ReleaseInput) {
       [stationId, transactionId, identities, fp, row.doms_trans_seq_no],
     )
     if (duplicate.rows.length) throw new Error('Another transaction may own the same physical sale')
+    const legacy = await txQuery(client,
+      `SELECT other.id FROM transactions other JOIN transactions held ON held.station_id=other.station_id
+        WHERE held.station_id=$1 AND held.id=$2 AND other.id<>held.id
+          AND other.pump_number=held.pump_number
+          AND (other.doms_source_system IS DISTINCT FROM 'jpl' OR other.doms_transaction_identity IS NULL)
+          AND other.total_amount=held.total_amount AND other.volume=held.volume
+          AND ABS(EXTRACT(EPOCH FROM (other.transaction_date_time-held.transaction_date_time))) <= 14400
+        LIMIT 1`,
+      [stationId, transactionId],
+    )
+    if (legacy.rows.length) throw new Error('Possible matching non-JPL transaction requires reconciliation before release')
 
     // Use the ordinary fuel-line builder, but only after verifying that the
     // captured nozzle still belongs to this pump and has a mapped product.

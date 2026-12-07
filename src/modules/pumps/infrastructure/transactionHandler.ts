@@ -297,9 +297,10 @@ const createTransactionForSession = async (session: FuelingSession) => {
       return existingId
     }
 
-    const existingJpl = await txQuery<{ id: string }>(
+    const existingJpl = await txQuery<{ id: string; historical_bor: boolean }>(
       client,
-      `SELECT id
+      `SELECT id, (bor_recovery_hold OR COALESCE(doms_payload_json->>'source' = 'bor', FALSE)
+          OR EXISTS (SELECT 1 FROM forecourt_jpl_bor_fiscal_releases r WHERE r.transaction_id=transactions.id)) AS historical_bor
          FROM transactions
         WHERE station_id = $1::uuid
           AND pump_number = $2::int
@@ -312,7 +313,7 @@ const createTransactionForSession = async (session: FuelingSession) => {
           AND ABS(EXTRACT(EPOCH FROM (transaction_date_time - $6::timestamptz))) <= $7::int
         ORDER BY ABS(EXTRACT(EPOCH FROM (transaction_date_time - $6::timestamptz))) ASC,
                  transaction_date_time DESC
-        LIMIT 1
+        LIMIT 2
         FOR UPDATE`,
       [
         session.stationId,
@@ -325,6 +326,11 @@ const createTransactionForSession = async (session: FuelingSession) => {
       ],
     )
 
+    if (existingJpl.rows.length > 1 || existingJpl.rows.some(row => row.historical_bor)) {
+      // A heuristic pump-session correlation must not mutate a recovered
+      // historical sale, release its hold, or deduct historical fuel again.
+      throw new Error('Ambiguous or historical BOR pump-session owner; manual reconciliation required')
+    }
     const existingJplId = existingJpl.rows[0]?.id ?? null
     if (existingJplId) {
       await txQuery(

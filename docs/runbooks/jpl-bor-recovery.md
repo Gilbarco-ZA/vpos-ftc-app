@@ -158,3 +158,10 @@ raw ownership links only matching finish identities, not reused DEC4 sequences.
 Legacy controllers that omit finish tokens or explicit buffer lists must be
 qualified before release. Existing incorrect historical raw links are preserved
 for a separate reviewed repair, not silently reassigned.
+
+Before any fiscal release, apply migration 1453 and run the read-only PostgreSQL
+parse/type probe `scripts/diagnostics/jpl-bor-fiscal-release-prepare.sql` on the
+lab database. It PREPAREs the release, ownership and metadata statements without
+EXECUTE. It does not test transaction commit, fiscal service acceptance or
+end-to-end idempotency. The pump-session heuristic also rejects ambiguous or
+historical BOR ownership rather than mutating a recovered sale.
