@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-const read = (path) => readFileSync(path, 'utf8')
+const read = (path) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n')
 
 test('supervised DOMS clear always sends an empty PaymentParameters object', () => {
   const service = read(
@@ -92,12 +92,51 @@ test('DOMS clear is only acknowledged locally after buffer disappearance is veri
   assert.ok(supervisedVerify > supervisedRequest)
   assert.ok(supervisedMark > supervisedVerify)
 
-  const recoveryRequest = recovery.indexOf('await input.client.request(request)')
-  const recoveryComplete = recovery.indexOf('await completeCheckpointAsCleared', recoveryRequest)
-  assert.ok(recoveryRequest >= 0)
-  assert.ok(recoveryComplete > recoveryRequest)
-  assert.match(
-    recovery.slice(recoveryRequest, recoveryComplete),
-    /verifyTransactionAbsentFromBuffer/,
+  // Both live replay paths must verify disappearance after their actual clear.
+  const unsupervisedRequest = replay.indexOf(
+    'buildClearUnsupervisedTransactionRequest({',
+    supervisedMark,
   )
+  const unsupervisedVerify = replay.indexOf(
+    'await verifyTransactionAbsentFromBuffer({',
+    unsupervisedRequest,
+  )
+  const unsupervisedMark = replay.indexOf(
+    "markBufferCleared('unsupervised'",
+    unsupervisedVerify,
+  )
+  assert.ok(unsupervisedRequest > supervisedMark)
+  assert.ok(unsupervisedVerify > unsupervisedRequest)
+  assert.ok(unsupervisedMark > unsupervisedVerify)
+  assert.match(
+    replay.slice(supervisedVerify, supervisedMark),
+    /sourceMode: 'supervised'[\s\S]*?transSeqNo: seq4/,
+  )
+  assert.match(
+    replay.slice(unsupervisedVerify, unsupervisedMark),
+    /sourceMode: 'unsupervised'[\s\S]*?transSeqNo: seq4/,
+  )
+})
+
+test('checkpoint recovery observes the current buffer and never clears a reused pointer from cached data', () => {
+  const recovery = read(
+    'src/modules/forecourt/infrastructure/jpl/transactionRecovery.ts',
+  )
+  const sweep = recovery.slice(recovery.indexOf('export const runJplTransactionRecoverySweep ='))
+  assert.ok(sweep.startsWith('export const runJplTransactionRecoverySweep ='))
+  assert.doesNotMatch(sweep, /\b(?:input\.client|client)\s*(?:\?\.)?\s*\.?\s*request\s*\(/)
+  assert.doesNotMatch(sweep, /clear_(?:FpSupTrans|FpUnSupTrans)_req/)
+  const status = sweep.indexOf('await requestTransactionBufferStatusWithFallback({')
+  const absent = sweep.indexOf('!transactionBufferContains({', status)
+  const owner = sweep.indexOf('if (!row.normalized_transaction_id)', absent)
+  const complete = sweep.indexOf('await completeCheckpointAsCleared({ row, posId })', owner)
+  assert.ok(status >= 0)
+  assert.ok(absent > status)
+  assert.ok(owner > absent)
+  assert.ok(complete > owner)
+  // A missing durable owner must return before completing the checkpoint.
+  assert.match(sweep.slice(owner, complete), /action: 'deferred_live_reread'[\s\S]*?\breturn\s*\}/)
+  // A present sequence may now represent a different physical transaction.
+  assert.match(sweep.slice(complete), /action: 'deferred_live_reread'[\s\S]*?Present buffer pointer requires fresh live read and capture before clear/)
+  assert.equal((sweep.match(/await completeCheckpointAsCleared\(/g) ?? []).length, 1)
 })

@@ -11,6 +11,7 @@ const globals = readFileSync(
   'utf8',
 )
 const packageJson = JSON.parse(readFileSync('package.json', 'utf8'))
+const packageLock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
 
 const functionBody = (name) => {
   const start = lifecycle.indexOf(`const ${name} =`)
@@ -69,6 +70,41 @@ test('POS heartbeat is independent and shutdown closes current socket before lea
   assert.match(globals, /__jplPosSessionLease/)
 })
 
+const vendorPackage = '@gilbarcoafs/doms-pos-jpl'
+const parseStableV1 = (value) => {
+  const match = /^1\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(String(value ?? ''))
+  assert.ok(match, 'Expected a stable JPL 1.x version, got ' + value)
+  const minor = Number(match[1])
+  const patch = Number(match[2])
+  assert.ok(Number.isSafeInteger(minor) && Number.isSafeInteger(patch))
+  return [minor, patch]
+}
+const atLeast = (actual, minimum) =>
+  actual[0] > minimum[0] || (actual[0] === minimum[0] && actual[1] >= minimum[1])
+
+const assertCompatibleVendorVersion = (declared, lockedRange, lockedVersion) => {
+  assert.ok(typeof declared === 'string' && declared.startsWith('^'), 'Expected a compatible JPL caret range')
+  const minimum = parseStableV1(declared.slice(1))
+  assert.ok(atLeast(minimum, [1, 16]), 'JPL dependency must not permit releases below 1.1.16')
+  assert.equal(lockedRange, declared, 'JPL package.json and package-lock.json ranges must agree')
+  assert.ok(atLeast(parseStableV1(lockedVersion), minimum), 'Locked JPL version must satisfy the declared range')
+}
+
 test('vendor JPL version includes the uncorrelated-response compatibility fix', () => {
-  assert.equal(packageJson.dependencies['@gilbarcoafs/doms-pos-jpl'], '^1.1.16')
+  assertCompatibleVendorVersion(
+    packageJson.dependencies[vendorPackage],
+    packageLock.packages?.['']?.dependencies?.[vendorPackage],
+    packageLock.packages?.['node_modules/' + vendorPackage]?.version,
+  )
+})
+
+test('vendor JPL version policy permits compatible patch upgrades but rejects stale locks or downgrades', () => {
+  assertCompatibleVendorVersion('^1.1.16', '^1.1.16', '1.1.16')
+  assertCompatibleVendorVersion('^1.1.17', '^1.1.17', '1.1.17')
+  assertCompatibleVendorVersion('^1.1.16', '^1.1.16', '1.1.17')
+  assert.throws(() => assertCompatibleVendorVersion('^1.1.15', '^1.1.15', '1.1.17'))
+  assert.throws(() => assertCompatibleVendorVersion('^1.1.17', '^1.1.16', '1.1.17'))
+  assert.throws(() => assertCompatibleVendorVersion('^1.1.17', '^1.1.17', '1.1.16'))
+  assert.throws(() => assertCompatibleVendorVersion('^1.1.17', '^1.1.17', '2.0.0'))
+  assert.throws(() => assertCompatibleVendorVersion('^1.1.17', '^1.1.17', '1.1.17-beta.1'))
 })

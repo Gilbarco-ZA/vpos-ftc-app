@@ -78,7 +78,16 @@ test('JPL database work is bounded before pool acquisition and event replay is s
   assert.match(events, /__vposJplEventProcessingQueue/)
   assert.match(events, /VPOS_JPL_EVENT_CONCURRENCY/)
   assert.match(events, /if \(!Number\.isFinite\(configured\)\) return 1/)
-  assert.match(events, /void handleJplEvent\(job\.eventType, job\.payload\)/)
+  assert.match(events, /queue\.active < concurrency/)
+  assert.match(events, /void handleJplEvent\(\s*job\.eventType,\s*job\.payload,\s*job\.isSessionCurrent\s*\)/)
+  assert.match(events, /queue\.pending\.push\(\{[\s\S]*?isSessionCurrent,/)
+  const handler = events.slice(events.indexOf('export const handleJplEvent ='))
+  const entryGuard = handler.indexOf('if (isSessionCurrent && !isSessionCurrent()) return')
+  const stationLookup = handler.indexOf('await resolveStationId()')
+  const lookupGuard = handler.indexOf('if (!stationId || (isSessionCurrent && !isSessionCurrent())) return')
+  assert.ok(entryGuard >= 0)
+  assert.ok(stationLookup > entryGuard)
+  assert.ok(lookupGuard > stationLookup)
 })
 
 
