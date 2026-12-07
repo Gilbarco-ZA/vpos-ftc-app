@@ -62,3 +62,15 @@ test('UI separates inspection, held recovery and reviewed fiscal release and han
   assert.doesNotMatch(client,/new Date\([^)]*\)\.toLocaleString/)
   assert.match(client,/actionInFlight\.current/)
 })
+
+test('manual review SQL preparation probe is read-only and uses contiguous parameters', () => {
+  const probe=read('scripts/diagnostics/jpl-bor-manual-review-prepare.sql')
+  assert.match(probe,/BEGIN READ ONLY;/)
+  assert.doesNotMatch(probe,/^\s*EXECUTE\b/m)
+  const statements=[...probe.matchAll(/^PREPARE \w+ AS\n([\s\S]*?);\nDEALLOCATE \w+;/gm)]
+  assert.equal(statements.length,9)
+  for (const statement of statements) {
+    const indices=[...new Set([...statement[1].matchAll(/\$(\d+)/g)].map(match=>Number(match[1])))].sort((a,b)=>a-b)
+    assert.deepEqual(indices,indices.map((_,i)=>i+1))
+  }
+})

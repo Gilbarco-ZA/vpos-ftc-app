@@ -69,6 +69,6 @@ export async function listBorRecoveryReview(stationId: string, options: {
       `+unindexed+` AND ($2::text='' OR strpos(lower(concat_ws(' ',b.bor_seq_no,b.source_hash,b.processing_error)),lower($2::text))>0)
       ORDER BY b.collected_at DESC,b.bor_seq_no,b.source_hash LIMIT 20`, [stationId,q],
   )
-  return { rows:rows.slice(0,pageSize),hasMore:rows.length>pageSize,page,counts,
+  return { rows:rows.slice(0,pageSize),hasMore:page<2000 && rows.length>pageSize,page,counts,
     unindexedCount:Number(unindexedCount?.count ?? 0),unindexedRows,...getBorRecoveryReviewConfiguration() }
 }

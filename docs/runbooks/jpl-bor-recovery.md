@@ -208,3 +208,9 @@ Error-27 corroboration is also mandatory at the fiscal release endpoint
 (`error27Corroborated: true`) if any linked BOR detail reports that error.
 The page checks linked evidence, including a different detail of the same sale.
 Both administrator and manager release endpoints enforce this check server-side.
+
+After migration 1454, execute `scripts/diagnostics/jpl-bor-manual-review-prepare.sql`
+on the lab PostgreSQL database. It prepares nine exact list and manual review
+statements without EXECUTE. Also run the 1453 fiscal release preparation probe.
+The page and source tests do not substitute for hardware database, browser
+role/CSRF, concurrent-worker and sandbox fiscal-service qualification.

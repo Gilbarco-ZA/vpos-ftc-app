@@ -83,10 +83,10 @@ export type ValidatedBorManualReview = {
 // The browser supplies evidence keys and attestations only, never editable sale
 // amounts, nozzle mapping, controller identifiers or station ownership.
 export function validateBorManualReview(input: BorManualReviewInput): ValidatedBorManualReview {
-  if (!input || !['inspect', 'recover'].includes(String(input.action))) {
+  if (!input || (input.action !== 'inspect' && input.action !== 'recover')) {
     throw new Error('Select an inspect or recover action')
   }
-  const action = input.action as 'inspect' | 'recover'
+  const action = input.action
   const borSeqNo = typeof input.borSeqNo === 'string' ? input.borSeqNo : ''
   const sourceHash = typeof input.sourceHash === 'string' ? input.sourceHash : ''
   const reviewReason = typeof input.reviewReason === 'string' ? input.reviewReason.trim() : ''

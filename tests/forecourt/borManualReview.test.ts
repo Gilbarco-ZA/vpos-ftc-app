@@ -25,7 +25,7 @@ test('inspection accepts only stored key and strips arbitrary sale or station ov
 
 test('manual reconstruction requires exact confirmation, valid detail and explicit evidence checks', () => {
   for (const change of [
-    {confirmAction:'RECOVER_ALL'}, {financialEvidenceVerified:false}, {historicalMappingVerified:false},
+    {action:['recover']}, {confirmAction:'RECOVER_ALL'}, {financialEvidenceVerified:false}, {historicalMappingVerified:false},
     {financialEvidenceVerified:'true'}, {entryNo:0}, {detailNo:101}, {detailNo:1.2},
     {entryNo:'1'}, {borSeqNo:'60;DROP'}, {sourceHash:'invalid'}, {reviewReason:' '},
     {reviewReason:'x'.repeat(1001)}, {reviewReason:{message:'not text'}},
