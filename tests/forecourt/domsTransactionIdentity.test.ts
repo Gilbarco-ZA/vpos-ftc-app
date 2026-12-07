@@ -53,3 +53,14 @@ describe('DOMS transaction incarnation identity', () => {
     )
   })
 })
+
+it('keeps Makuyu FP4 sequence 5857 incarnations distinct and extracts nested raw finish evidence', () => {
+  const first = extractDomsFinishToken({ raw: { TransPars: { FinishDate: '20261109', FinishTime: '191027' } } })
+  const next = extractDomsFinishToken({ raw: { TransPars: { FinishDate: '20261204', FinishTime: '150241' } } })
+  assert.equal(first, '20261109191027')
+  assert.equal(next, '20261204150241')
+  const identity = (finishToken: string | null) => buildDomsTransactionIdentity({
+    sourceMode: 'supervised', fpId: 4, transSeqNo: 5857, finishToken,
+  })
+  assert.notEqual(identity(first), identity(next))
+})

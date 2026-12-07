@@ -109,28 +109,12 @@ const sql = {
              doms_last_seen_at = NOW(),
              updated_at = NOW()
        WHERE txn.station_id = $1
-         AND txn.id = COALESCE(
-           (
-             SELECT checkpoint.normalized_transaction_id
-               FROM forecourt_jpl_transaction_checkpoints checkpoint
-              WHERE checkpoint.station_id = $1
-                AND checkpoint.source_mode = $2
-                AND checkpoint.fp_id = $3
-                AND checkpoint.trans_seq_no = $4
-              LIMIT 1
-           ),
-           (
-             SELECT current_txn.id
-               FROM transactions current_txn
-              WHERE current_txn.station_id = $1
-                AND current_txn.doms_source_system = 'jpl'
-                AND current_txn.doms_source_mode = $2
-                AND current_txn.doms_fp_id = $3
-                AND current_txn.doms_trans_seq_no = $4
-              ORDER BY current_txn.doms_last_seen_at DESC NULLS LAST, current_txn.created_at DESC
-              LIMIT 1
-           )
-         )
+         AND txn.id = $6
+         AND txn.doms_source_system = 'jpl'
+         AND txn.doms_source_mode = $2
+         AND txn.doms_fp_id = $3
+         AND txn.doms_trans_seq_no = $4
+         AND txn.deleted_at IS NULL
   `,
   markTransactionCleared: `
       UPDATE transactions txn
@@ -139,28 +123,11 @@ const sql = {
              updated_at = NOW()
        WHERE txn.station_id = $1
          AND txn.doms_source_system = 'jpl'
-         AND txn.id = COALESCE(
-           (
-             SELECT checkpoint.normalized_transaction_id
-               FROM forecourt_jpl_transaction_checkpoints checkpoint
-              WHERE checkpoint.station_id = $1
-                AND checkpoint.source_mode = $2
-                AND checkpoint.fp_id = $3
-                AND checkpoint.trans_seq_no = $4
-              LIMIT 1
-           ),
-           (
-             SELECT current_txn.id
-               FROM transactions current_txn
-              WHERE current_txn.station_id = $1
-                AND current_txn.doms_source_system = 'jpl'
-                AND current_txn.doms_source_mode = $2
-                AND current_txn.doms_fp_id = $3
-                AND current_txn.doms_trans_seq_no = $4
-              ORDER BY current_txn.doms_last_seen_at DESC NULLS LAST, current_txn.created_at DESC
-              LIMIT 1
-           )
-         )
+         AND txn.id = $5
+         AND txn.doms_source_mode = $2
+         AND txn.doms_fp_id = $3
+         AND txn.doms_trans_seq_no = $4
+         AND txn.deleted_at IS NULL
   `,
   listPendingClearRows: `
       SELECT
@@ -248,32 +215,38 @@ export const forecourtJplReplayRepo = {
     await query(sql.deleteByKey, [args.stationId, args.fpId, args.transSeqNo])
   },
   async markTransactionCaptured(args: {
+    transactionId: string
     stationId: string
     sourceMode: BufferMode
     fpId: number
     transSeqNo: number
     transLockId?: string | null
   }) {
-    await query(sql.markTransactionCaptured, [
+    const result = await query(sql.markTransactionCaptured, [
       args.stationId,
       args.sourceMode,
       args.fpId,
       args.transSeqNo,
       args.transLockId ?? null,
+      args.transactionId,
     ])
+    if (result.rowCount !== 1) throw new Error('DOMS captured transaction UUID does not match physical sale')
   },
   async markTransactionCleared(args: {
+    transactionId: string
     stationId: string
     sourceMode: BufferMode
     fpId: number
     transSeqNo: number
   }) {
-    await query(sql.markTransactionCleared, [
+    const result = await query(sql.markTransactionCleared, [
       args.stationId,
       args.sourceMode,
       args.fpId,
       args.transSeqNo,
+      args.transactionId,
     ])
+    if (result.rowCount !== 1) throw new Error('DOMS cleared transaction UUID does not match physical sale')
   },
   async findTransactionByIdentity(args: {
     stationId: string

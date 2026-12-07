@@ -113,6 +113,7 @@ export type NormalizedTransactionResult = {
   transSeqNo: number
   lockId: string | number | null
   persisted: boolean
+  transactionId?: string | null
   dedupedInProcess?: boolean
 }
 

@@ -277,6 +277,7 @@ export const handleNormalizedTransactions = async (
             transSeqNo,
             lockId,
             persisted: true,
+            transactionId: persistedId,
           })
           await publishPos({
             stationId,
@@ -358,6 +359,7 @@ export const handleNormalizedTransactions = async (
         transSeqNo,
         lockId,
         persisted: Boolean(persistedId),
+        transactionId: persistedId,
       })
 
       if (!persistedId) {

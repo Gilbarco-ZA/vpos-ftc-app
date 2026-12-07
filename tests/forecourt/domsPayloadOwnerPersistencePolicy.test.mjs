@@ -17,7 +17,7 @@ const replay = readFileSync(
 
 test('supervised replay owner update uses contiguous PostgreSQL placeholders', () => {
   const block = lifecycleRepo.match(
-    /await query\(\s*`(UPDATE forecourt_jpl_supervised_replay[\s\S]*?)`,\s*\[args\.stationId, args\.fpId, args\.transSeqNo, args\.transactionId\],\s*\)/,
+    /await txQuery\(client,\s*`(UPDATE forecourt_jpl_supervised_replay[\s\S]*?)`,\s*\[args\.stationId, args\.fpId, args\.transSeqNo, args\.transactionId\],\s*\)/,
   )
 
   assert.ok(block, 'expected dedicated supervised replay owner update')

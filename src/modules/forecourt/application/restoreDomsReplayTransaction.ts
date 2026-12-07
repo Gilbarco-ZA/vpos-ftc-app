@@ -172,6 +172,7 @@ export async function restoreDomsReplayTransaction(
 
   const capturedAt = new Date().toISOString()
   await forecourtJplReplayRepo.markTransactionCaptured({
+    transactionId,
     stationId,
     sourceMode: 'supervised',
     fpId,

@@ -322,7 +322,6 @@ describe('JPL extracted command handlers', () => {
         { type: 'CANCEL_TRANSACTION', payload: { pumpNumber: 1 } },
         { type: 'ESTOP_FP', payload: { pumpNumber: 1, posId: 9 } },
         { type: 'CANCEL_FP_ESTOP', payload: { pumpNumber: 1 } },
-        { type: 'RESET_FP', payload: { pumpNumber: 1 } },
         { type: 'CLEAR_FP_ERROR', payload: { pumpNumber: 1, fpErrorCode: 4 } },
       ]
       for (const command of commands) {
@@ -339,11 +338,13 @@ describe('JPL extracted command handlers', () => {
           'cancel_FpAuth_req',
           'estop_Fp_req',
           'cancel_FpEstop_req',
-          'reset_Fp_req',
           'clear_FpError_req',
         ],
       )
       assert.equal(requests.at(-1)?.message.data.FpErrorCode, '04')
+      const beforeReset = requests.length
+      await assert.rejects(handlePumpCommand(context({ type: 'RESET_FP', payload: { pumpNumber: 1 } }), deps), /Pump reset is disabled/)
+      assert.equal(requests.length, beforeReset, 'Reset must never reach the wire')
       assert.equal(
         await handlePumpCommand(context({ type: 'UNKNOWN' } as any), deps),
         null,
