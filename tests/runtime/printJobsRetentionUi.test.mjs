@@ -41,11 +41,11 @@ test('station settings exposes retention controls and manual cleanup', () => {
 })
 
 test('print jobs are visible and manageable under forecourt operations', () => {
-  const sidebar = read('components/layout/sidebar.tsx')
+  const sidebar = read('components/layout/sidebar-navigation.ts')
   const page = read('app/(dashboard)/admin/print-jobs/page.tsx')
   const api = read('app/api/admin/print-jobs/route.ts')
   const application = read('src/modules/printing/application/adminPrintJobs.ts')
-  assert.match(sidebar, /label: 'Print Jobs', href: '\/admin\/print-jobs'/)
+  assert.match(sidebar, /label: 'Forecourt Operations',[\s\S]*?label: 'Print Jobs', href: '\/admin\/print-jobs', roles: ADMIN/)
   assert.match(page, /title="Print Jobs"/)
   assert.match(page, /Retry/)
   assert.match(page, /Clear/)

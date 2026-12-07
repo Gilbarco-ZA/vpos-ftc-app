@@ -6,11 +6,13 @@ const read = (path) => readFileSync(path, 'utf8')
 
 test('Tanzania daily totals page is country-scoped and navigation is hidden elsewhere', () => {
   const page = read('app/(dashboard)/tanzania/daily-totals/page.tsx')
-  const sidebar = read('components/layout/sidebar.tsx')
+  const sidebar = read('components/layout/sidebar-navigation.ts')
 
   assert.match(page, /getStationCountryCode\(user\.stationId\)/)
   assert.match(page, /if \(!isTanzaniaCountry\(country\)\) redirect\('\/reports'\)/)
-  assert.match(sidebar, /isTanzaniaCountry\(stationCountry\)[\s\S]*Daily Totals/)
+  assert.match(sidebar, /label: 'Daily Totals',\s*href: '\/tanzania\/daily-totals',\s*roles: MANAGEMENT,\s*country: 'tanzania'/)
+  assert.match(sidebar, /isTanzaniaCountry\(stationCountry\)/)
+  assert.match(sidebar, /item\.country === 'kenya' \? isKenya : isTanzania/)
   assert.match(sidebar, /href: '\/tanzania\/daily-totals'/)
 })
 
