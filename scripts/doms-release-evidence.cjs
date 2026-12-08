@@ -20,7 +20,7 @@ const checks = [
     command: 'npm',
     args: ['run', 'doms:jpl-sim:validate'],
   },
-  { id: 'todo-progress', command: 'npm', args: ['run', 'update-todo'] },
+  { id: 'docs-consistency', command: 'npm', args: ['run', 'check:docs'] },
 ]
 
 function runCheck(check) {
