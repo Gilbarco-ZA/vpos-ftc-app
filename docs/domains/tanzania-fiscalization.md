@@ -92,7 +92,7 @@ Current aggregation follows the pre-existing Tanzania Z-report semantics:
 - tickets, discounts, and void values are zero where the current transaction model has no authoritative source;
 - `tanks` contains every `ACTIVE` physical tank separately; tank groups are not aggregated in the daily report. Each row uses the latest complete ATG `volume_litres` as `measuredEndVolume`, the station tank's normalized DOMS ID as `tankId`, and the business-date tank inventory ledger for `saleNumber`, `saleVolume`, and delivery volume. `startVolume` is reconstructed as `measuredEndVolume + saleVolume - atgDeliveryVolume`, `calculatedEndVolume` applies the same daily movements back to that opening value, and `volumeDifference` compares the calculated and measured end values. All tanks must come from the same complete ATG capture or the report is blocked for a gauge refresh.
 
-Administrators configure the opening value, receipt counter baselines, receipt verification prefix, and the legacy optional Tanzania device ID override on `/admin/tanzania-fiscal`. The receipt prefix can use the built-in Development (`F1D845`) or Production (`4BC37A`) value, or a validated six-character manual override stored in `station_settings`. Existing installations default to Development to preserve prior behaviour. A prefix change affects only newly allocated verification numbers; persisted transaction assignments retain their original number on retries. The Device ID override remains stored locally for compatibility, but it is not included in invoice, daily-total, or tank-inventory submissions because cloud-side configuration now owns the effective device identity. For a
+Administrators configure the opening value, receipt counter baselines, receipt verification prefix, and the legacy optional Tanzania device ID override on `/admin/tanzania-fiscal`. The receipt prefix defaults to the registered TRA `receiptCode` obtained through vpos-proxy, or an explicitly configured, validated six-character manual override stored in `station_settings`. Development and Production select the verification URL environment independently of the prefix source. A prefix change affects only newly allocated verification numbers; persisted transaction assignments retain their original number on retries. The Device ID override remains stored locally for compatibility, but it is not included in invoice, daily-total, or tank-inventory submissions because cloud-side configuration now owns the effective device identity. For a
 new station an administrator must explicitly save `0.00` to confirm that the
 lifetime total starts with this installation. When replacing faulty fiscal
 hardware at an existing station, it must be set to the last accepted lifetime
@@ -106,6 +106,12 @@ persisted daily-total
 outbox payloads already marked `QUEUED` or `SENT` are not rewritten. A
 `PENDING` or `FAILED` row can be refreshed by the worker before its next
 submission attempt.
+
+### Missing registered receipt code
+
+If vpos-proxy cannot provide a registered receipt code, new Tanzania receipt assignments fail closed before fiscal counters are allocated. The offline receipt worker keeps the before-fiscalization phase pending, retries it with an exponential delay (4, 8, 16, 32, then 60 seconds at the default 2-second poll), and reports the failure through its disconnected heartbeat and last error. Independent offline-recovery candidates continue to be processed. Existing receipt assignments are not rewritten. No queue item is marked printed or failed simply because the prerequisite is unavailable.
+
+Restore the legitimate registered TRA receipt code through the existing proxy registration/status workflow. A manual prefix is an explicit authorised configuration option, not an automatic fallback. The before-fiscalization phase rechecks live settings and eligibility when the next retry is due; a successful pass or disabled auto-print clears the deferred state. Other errors still use the ordinary worker failure path.
 
 Tanzania proxy buyer identity is derived from the customer data attached to the
 transaction, not from the station registration's default customer type. FTC
