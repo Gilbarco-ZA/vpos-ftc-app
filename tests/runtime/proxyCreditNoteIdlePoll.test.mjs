@@ -60,11 +60,17 @@ function fixture() {
       routeReads++
       return { route: 'proxy', country: 'ZA' }
     },
-    async getStationLinkingWindowSeconds() { return null },
+    async getStationFiscalizationRouteSnapshot() {
+      routeReads++
+      return { route: { route: 'proxy', country: 'ZA' }, linkingWindowSeconds: 30 }
+    },
+    async getStationLinkingWindowSeconds() { throw new Error('redundant linking-window read') },
+    normalizeLinkingWindowSeconds(value) { return value },
     async reconcilePendingProxyFiscalizations() {
       return { finalized: 0, failed: 0 }
     },
-    async claimEligibleProxyFiscalizationTransactionsRepo() {
+    async claimEligibleProxyFiscalizationTransactionsRepo(input) {
+      assert.equal(input.linkingWindowSeconds, 30)
       invoiceClaims++
       return []
     },
