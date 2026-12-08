@@ -38,7 +38,7 @@ test('offline receipt poll re-reads the setting and preserves SQL eligibility an
   const tick = offline.slice(offline.indexOf('async function tick()'))
   assert.match(tick, /await queryOne<\{ auto_print_receipts: boolean \}>\(/)
   assert.match(tick, /settings\?\.auto_print_receipts === true/)
-  assert.match(tick, /const beforeCandidates = autoPrintEnabled\s*\? await loadConfiguredBeforeFiscalizationCandidates\(stationId, batchSize\)\s*: \[\]/)
+  assert.match(tick, /if \(autoPrintEnabled && beforeRetry\.ready\(\)\) \{[\s\S]*const beforeCandidates =\s*await loadConfiguredBeforeFiscalizationCandidates\(stationId, batchSize\)/)
   assert.match(tick, /const recoveryCandidates = autoPrintEnabled\s*\? await loadOfflineRecoveryCandidates\(stationId, batchSize\)\s*: \[\]/)
   assert.equal((offline.match(/ss\.auto_print_receipts = TRUE/g) || []).length, 2)
   assert.match(offline, /ss\.print_receipt_order = 'before_fiscalization'/)
