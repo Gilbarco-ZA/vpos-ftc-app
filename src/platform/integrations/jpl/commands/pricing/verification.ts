@@ -9,6 +9,10 @@ const VERIFY_RETRY_DELAY_MS = 150
 const wait = async (ms: number) =>
   await new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+// Compare wire integers, not their formatting. Never accept malformed values
+// or incomplete matrices as proof of an applied price change.
+const validWirePrice = (value: string) => /^\d{1,6}$/.test(value)
+
 const priceBanksMatch = (expected: PriceBank, actual: PriceBank | null) => {
   if (!actual) return false
   return (
@@ -16,8 +20,23 @@ const priceBanksMatch = (expected: PriceBank, actual: PriceBank | null) => {
     JSON.stringify(expected.fcPriceGroupIds) ===
       JSON.stringify(actual.fcPriceGroupIds) &&
     JSON.stringify(expected.fcGradeIds) === JSON.stringify(actual.fcGradeIds) &&
-    JSON.stringify(expected.fcPriceGroups) ===
-      JSON.stringify(actual.fcPriceGroups)
+    expected.fcPriceGroups.length === expected.fcPriceGroupIds.length &&
+    actual.fcPriceGroups.length === actual.fcPriceGroupIds.length &&
+    expected.fcPriceGroups.every((row, groupIndex) => {
+      const actualRow = actual.fcPriceGroups[groupIndex]
+      return (
+        row.length === expected.fcGradeIds.length &&
+        actualRow?.length === actual.fcGradeIds.length &&
+        row.every((price, gradeIndex) => {
+          const actualPrice = actualRow[gradeIndex]
+          return (
+            validWirePrice(price) &&
+            validWirePrice(actualPrice) &&
+            Number(price) === Number(actualPrice)
+          )
+        })
+      )
+    })
   )
 }
 
