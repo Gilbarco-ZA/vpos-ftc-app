@@ -1,14 +1,18 @@
 import { createWorkerDrain } from '@/src/platform/runtime/worker-drain.cjs'
 import { queryAll, queryOne } from '@/src/platform/db/postgres'
+import { IdlePollPolicy } from '@/src/shared/runtime/idle-poll-policy'
 import { upsertProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
 import { getStationId } from '@/src/shared/utils/getStationId'
 import { logger } from '@/src/shared/utils/logger'
+
+import { RegisteredTanzaniaReceiptCodeUnavailableError } from '@/src/modules/tanzania-fiscal/domain/receiptVerificationPrefix'
 
 import { enqueueAutoPrintFiscalReceipt } from './autoPrintFiscalReceipt'
 import { isOfflineProxySubmission } from './proxyOfflineSubmission'
 
 const WORKER_NAME = 'offlineReceiptPrintWorker'
 const DEFAULT_POLL_MS = 2_000
+const REGISTERED_CODE_RETRY_MAX_MS = 60_000
 
 async function loadConfiguredBeforeFiscalizationCandidates(
   stationId: string,
@@ -88,6 +92,8 @@ export function startOfflineReceiptPrintWorker(opts?: {
   let stopped = false
   const drain = createWorkerDrain()
   let tickInFlight = false
+  const beforeRetry = new IdlePollPolicy(pollMs, REGISTERED_CODE_RETRY_MAX_MS)
+  let beforeBlockedError: string | null = null
 
   async function tick() {
     if (stopped || tickInFlight) return
@@ -105,18 +111,47 @@ export function startOfflineReceiptPrintWorker(opts?: {
         [stationId],
       )
       const autoPrintEnabled = settings?.auto_print_receipts === true
-      const beforeCandidates = autoPrintEnabled
-        ? await loadConfiguredBeforeFiscalizationCandidates(stationId, batchSize)
-        : []
-      for (const candidate of beforeCandidates) {
-        beforeMatched += 1
-        const result = await enqueueAutoPrintFiscalReceipt({
-          stationId,
-          transactionId: candidate.transaction_id,
-          offlinePrint: true,
-          phase: 'before_fiscalization',
-        })
-        if (result.enqueued) enqueued += 1
+      if (!autoPrintEnabled) {
+        beforeRetry.reset()
+        beforeBlockedError = null
+      }
+
+      // A missing registered code is a station-level prerequisite, not a
+      // successful receipt. Retry the before-fiscalization phase with a bounded
+      // delay while continuing independent offline recovery and heartbeats.
+      if (autoPrintEnabled && beforeRetry.ready()) {
+        try {
+          const beforeCandidates =
+            await loadConfiguredBeforeFiscalizationCandidates(stationId, batchSize)
+          for (const candidate of beforeCandidates) {
+            beforeMatched += 1
+            const result = await enqueueAutoPrintFiscalReceipt({
+              stationId,
+              transactionId: candidate.transaction_id,
+              offlinePrint: true,
+              phase: 'before_fiscalization',
+            })
+            if (result.enqueued) enqueued += 1
+          }
+          if (beforeBlockedError !== null) {
+            logger.info(`[${WORKER_NAME}]`, {
+              msg: 'before-fiscalization receipt retry cleared',
+            })
+          }
+          beforeBlockedError = null
+          beforeRetry.reset()
+        } catch (error: unknown) {
+          if (!(error instanceof RegisteredTanzaniaReceiptCodeUnavailableError)) {
+            throw error
+          }
+          beforeBlockedError = error.message
+          beforeRetry.completed(false)
+          logger.error(`[${WORKER_NAME}]`, {
+            msg: 'before-fiscalization receipt deferred',
+            error: beforeBlockedError,
+            retryDelayMs: beforeRetry.delayMs,
+          })
+        }
       }
 
       const recoveryCandidates = autoPrintEnabled
@@ -139,15 +174,16 @@ export function startOfflineReceiptPrintWorker(opts?: {
         processName: WORKER_NAME,
         pid: process.pid,
         status: 'running',
-        connected: true,
+        connected: beforeBlockedError === null,
         metrics: {
           pollMs,
           batchSize,
           beforeMatched,
           recoveryMatched,
           enqueued,
+          beforeReceiptRetryDelayMs: beforeBlockedError === null ? 0 : beforeRetry.delayMs,
         },
-        lastError: null,
+        lastError: beforeBlockedError,
       })
     } catch (error: any) {
       logger.error(`[${WORKER_NAME}]`, {
