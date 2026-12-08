@@ -37,10 +37,15 @@ const selectAdapterState = (
 const getLastPersistedForecourtSeenAt = async (stationId: string) => {
   const row = await queryOne<{ last_seen_at: string | null }>(
     `
-      SELECT MAX(received_at)::text AS last_seen_at
-        FROM forecourt_events
-       WHERE station_id = $1
-         AND source IN ('jpl_tcp', 'ftc')
+      SELECT (
+        SELECT received_at
+          FROM forecourt_events
+         WHERE station_id = $1
+           AND source IN ('jpl_tcp', 'ftc')
+           AND received_at IS NOT NULL
+         ORDER BY received_at DESC NULLS LAST
+         LIMIT 1
+      )::text AS last_seen_at
     `,
     [stationId],
   )
