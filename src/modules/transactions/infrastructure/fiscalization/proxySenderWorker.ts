@@ -14,6 +14,7 @@ import {
 } from '@/src/shared/proxy/client'
 import { mapFiscalReceipt } from '@/src/shared/receipts/mapFiscalReceipt'
 import { getRuntimeBus } from '@/src/shared/runtime/bus'
+import { IdlePollPolicy } from '@/src/shared/runtime/idle-poll-policy'
 import { upsertProcessHeartbeat } from '@/src/shared/runtime/heartbeats'
 import { getDefaultTaxTypeForCountry } from '@/src/shared/server/config/countryCatalog'
 import { getUserDisplayName } from '@/src/shared/server/users'
@@ -2180,6 +2181,7 @@ export function startProxyFiscalSenderWorker(opts?: {
   const drain = createWorkerDrain()
   let tickRunning = false
   let creditNoteTickRunning = false
+  const creditNoteIdlePoll = new IdlePollPolicy(pollMs, 5_000)
   let lastReconcileAt = 0
   let lastCountryDocumentStatusAt = 0
   const countryDocumentStatusIntervalMs = 10 * 60 * 1000
@@ -2327,7 +2329,7 @@ export function startProxyFiscalSenderWorker(opts?: {
   }
 
   async function creditNoteTick() {
-    if (stopped || creditNoteTickRunning) return
+    if (stopped || creditNoteTickRunning || !creditNoteIdlePoll.ready()) return
     creditNoteTickRunning = true
     try {
       const route = await getStationFiscalizationRoute(stationId)
@@ -2339,7 +2341,13 @@ export function startProxyFiscalSenderWorker(opts?: {
       if (stopped) return
       const items = await claimCreditNoteQueueItems(stationId, capacity)
 
-      if (items.length === 0) return
+      if (items.length === 0) {
+        // Do not repeatedly claim an empty queue. Active invoice polling,
+        // reconciliation, and the worker heartbeat are independent.
+        creditNoteIdlePoll.completed(false)
+        return
+      }
+      creditNoteIdlePoll.reset()
 
       // No station details are needed for an empty credit-note claim.
       const station = await safeAsync(
