@@ -13,6 +13,12 @@ The forecourt module owns DOMS/JPL connection lifecycle, command execution, pump
 
 Compatibility exports under `src/shared/forecourt/` should be reduced over time. New protocol behavior belongs in the forecourt module.
 
+## Connection-status lookup performance
+
+The connection-status endpoint combines the existing runtime/validated hosted adapter timestamp with the newest persisted `received_at` for the same station and sources `jpl_tcp` or `ftc`. Migration 1455 adds a partial station/receipt-timestamp index and the query uses a descending bounded lookup. The scalar result remains NULL when no matching non-null timestamp exists. Connection freshness, station scoping, status thresholds and durable event retention are unchanged.
+
+CPB539 t096 BASE9: all 30 sampled forecourt slow-query warnings were the previous MAX(received_at) lookup (500–853 ms); the deployed index inventory had no received_at index. Migration 1455 runs in the existing transactional migration runner with a 5s lock timeout and 60s statement timeout. Validate against a representative restored database before deployment; record index build duration, storage overhead, query plan, startup acceptance, steady-state eMMC writes and connection-status behavior (connected, disconnected, empty history, other sources/stations). An executable rollback does not remove the additive index; it remains compatible with the previous MAX query. Do not manually change indexes on the controller to bypass the signed package workflow.
+
 ## Safety properties
 
 - Commands must retain correlation and timeout diagnostics.
