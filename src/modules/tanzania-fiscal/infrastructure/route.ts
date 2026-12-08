@@ -111,13 +111,17 @@ export function resolveStationFiscalizationRoute(input: {
   }
 }
 
-export async function getStationFiscalizationRoute(
+export async function getStationFiscalizationRouteSnapshot(
   stationId: string,
-): Promise<StationFiscalizationRoute> {
+): Promise<{
+  route: StationFiscalizationRoute
+  linkingWindowSeconds: number | null | undefined
+}> {
   const row = await queryOne<{
     country: string | null
     fiscalization_engine: string | null
     fiscalization_transport: string | null
+    linking_window_seconds: number | null
   }>(
     `SELECT COALESCE(
               NULLIF(BTRIM(fs.country), ''),
@@ -125,7 +129,8 @@ export async function getStationFiscalizationRoute(
               NULLIF(BTRIM(sc.config_json #>> '{country}'), '')
             ) AS country,
             ss.fiscalization_engine,
-            ss.fiscalization_transport
+            ss.fiscalization_transport,
+            ss.linking_window_seconds
        FROM fuel_stations fs
        LEFT JOIN station_config sc ON sc.station_id = fs.id
        LEFT JOIN station_settings ss ON ss.station_id = fs.id
@@ -136,20 +141,33 @@ export async function getStationFiscalizationRoute(
 
   if (!row) {
     const country = await getStationCountryCode(stationId)
-    return resolveStationFiscalizationRoute({
-      stationId,
-      country,
-      fiscalizationEngine: null,
-      fiscalizationTransport: null,
-    })
+    return {
+      route: resolveStationFiscalizationRoute({
+        stationId,
+        country,
+        fiscalizationEngine: null,
+        fiscalizationTransport: null,
+      }),
+      // No station row: preserve the caller's existing standalone lookup.
+      linkingWindowSeconds: undefined,
+    }
   }
 
-  return resolveStationFiscalizationRoute({
-    stationId,
-    country: row.country,
-    fiscalizationEngine: row.fiscalization_engine,
-    fiscalizationTransport: row.fiscalization_transport,
-  })
+  return {
+    route: resolveStationFiscalizationRoute({
+      stationId,
+      country: row.country,
+      fiscalizationEngine: row.fiscalization_engine,
+      fiscalizationTransport: row.fiscalization_transport,
+    }),
+    linkingWindowSeconds: row.linking_window_seconds,
+  }
+}
+
+export async function getStationFiscalizationRoute(
+  stationId: string,
+): Promise<StationFiscalizationRoute> {
+  return (await getStationFiscalizationRouteSnapshot(stationId)).route
 }
 
 export async function shouldUseLocalTanzaniaFiscalization(
