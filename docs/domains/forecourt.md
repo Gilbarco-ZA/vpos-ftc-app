@@ -19,6 +19,12 @@ The connection-status endpoint combines the existing runtime/validated hosted ad
 
 CPB539 t096 BASE9: all 30 sampled forecourt slow-query warnings were the previous MAX(received_at) lookup (500–853 ms); the deployed index inventory had no received_at index. Migration 1455 runs in the existing transactional migration runner with a 5s lock timeout and 60s statement timeout. Validate against a representative restored database before deployment; record index build duration, storage overhead, query plan, startup acceptance, steady-state eMMC writes and connection-status behavior (connected, disconnected, empty history, other sources/stations). An executable rollback does not remove the additive index; it remains compatible with the previous MAX query. Do not manually change indexes on the controller to bypass the signed package workflow.
 
+## Immediate price-bank verification
+
+Immediate price updates are verified against the controller's full active price bank. Decimal wire integers are compared independently of leading-zero padding (for example, `2500` and `002500`); price-set identity, group and grade order, matrix shape, and every price must still match. Malformed values and incomplete readbacks do not verify. This does not alter the transmitted prices, decimal scaling, pending-price handling, or activation time.
+
+An acknowledged change is not proof that every physical dispenser has activated the new price. If the connection is interrupted after acknowledgement, read the active bank and reconcile the outcome before another mutation. Preserve controller-side activation delays and do not bypass them.
+
 ## Safety properties
 
 - Commands must retain correlation and timeout diagnostics.

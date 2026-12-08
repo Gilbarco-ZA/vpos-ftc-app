@@ -113,6 +113,75 @@ describe('DOMS immediate price changes', () => {
     assert.equal(currentReads, 2)
   })
 
+  it('verifies zero-padded wire integers across the entire price bank', async () => {
+    const original = {
+      ...bank,
+      FcPriceGroupId: ['01', '02'],
+      FcPriceGroups: [['001000', '001900'], ['001100', '002000']],
+    }
+    let reads = 0
+    let writes = 0
+    const result = await handleChangeGradePrices(
+      context({ applyNow: true, entries: [{ gradeId: 2, price: 2500 }] }),
+      deps({
+        readCurrentPriceSet: async () => ({
+          response: {
+            data: ++reads === 1
+              ? original
+              : {
+                  ...original,
+                  FcPriceGroups: [['001000', '002500'], ['001100', '002500']],
+                },
+          },
+          usedSubCode: '04H',
+          usedName: 'FcPriceSet_req',
+        }),
+        changePriceSet: async (_client, _timeout, payload) => {
+          writes++
+          assert.deepEqual(payload.fcPriceGroups, [
+            ['001000', '2500'],
+            ['001100', '2500'],
+          ])
+          return {
+            response: { data: { FcPriceSetId: '01' } },
+            usedSubCode: '04H',
+            usedName: 'change_FcPriceSet_req',
+            preservesPendingQueue: true,
+          }
+        },
+      }),
+    )
+    assert.equal((result as any).data.verifiedOnController, true)
+    assert.equal((result as any).data.verificationAttempts, 1)
+    assert.equal(reads, 2)
+    assert.equal(writes, 1)
+  })
+
+  it('does not verify changed unrelated prices or malformed or incomplete banks', async () => {
+    for (const matrix of [
+      [['001001', '002500']],
+      [['001000', '25.00']],
+      [['001000']],
+      [['001000', '002500'], ['001000', '002500']],
+    ]) {
+      let reads = 0
+      const result = await handleChangeGradePrices(
+        context({ applyNow: true, entries: [{ gradeId: 2, price: 2500 }] }),
+        deps({
+          readCurrentPriceSet: async () => ({
+            response: {
+              data: ++reads === 1 ? bank : { ...bank, FcPriceGroups: matrix },
+            },
+            usedSubCode: '04H',
+            usedName: 'FcPriceSet_req',
+          }),
+        }),
+      )
+      assert.equal((result as any).data.verifiedOnController, false)
+      assert.equal((result as any).data.verificationAttempts, 3)
+    }
+  })
+
   it('retries when DOMS initially returns the previous active price bank', async () => {
     let currentReads = 0
     const result = await handleChangeGradePrices(
