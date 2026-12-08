@@ -30,7 +30,7 @@ import {
   normalizeFiscalCountryCode,
 } from '@/src/modules/tanzania-fiscal/infrastructure/country'
 import { enrichTanzaniaProxyInvoice } from '@/src/modules/tanzania-fiscal/infrastructure/proxyInvoice'
-import { getStationFiscalizationRoute } from '@/src/modules/tanzania-fiscal/infrastructure/route'
+import { getStationFiscalizationRoute, getStationFiscalizationRouteSnapshot } from '@/src/modules/tanzania-fiscal/infrastructure/route'
 import { classifyProxyInvoiceStatus } from '@/src/modules/transactions/domain/kenya-proxy-invoice-status'
 import { mergeChangedProxyInvoiceStatus } from '@/src/modules/transactions/domain/proxy-invoice-status-evidence'
 import { markTransactionFailed } from '@/src/modules/transactions/application/commands/mark-transaction-failed'
@@ -49,7 +49,7 @@ import {
   mapTransactionToProxyCreditNote,
   mapTransactionToProxyInvoice,
 } from '@/src/modules/transactions/infrastructure/fiscalization/transaction-proxy.mapper'
-import { getStationLinkingWindowSeconds } from '@/src/modules/transactions/infrastructure/linkingWindow'
+import { getStationLinkingWindowSeconds, normalizeLinkingWindowSeconds } from '@/src/modules/transactions/infrastructure/linkingWindow'
 import { getTransactionDetailsRepo } from '@/src/modules/transactions/infrastructure/persistence/transaction-read.repository'
 import { mapTransactionInvoiceLines } from '@/src/modules/transactions/infrastructure/persistence/transaction.mapper'
 import { claimEligibleProxyFiscalizationTransactionsRepo } from '@/src/modules/transactions/infrastructure/persistence/transaction.repository'
@@ -2221,7 +2221,8 @@ export function startProxyFiscalSenderWorker(opts?: {
     tickRunning = true
 
     try {
-      const route = await getStationFiscalizationRoute(stationId)
+      const snapshot = await getStationFiscalizationRouteSnapshot(stationId)
+      const route = snapshot.route
       if (route.route === 'local_tz') {
         await upsertProcessHeartbeat({
           stationId,
@@ -2243,8 +2244,9 @@ export function startProxyFiscalSenderWorker(opts?: {
         return
       }
 
-      const linkingWindowSeconds =
-        await getStationLinkingWindowSeconds(stationId)
+      const linkingWindowSeconds = snapshot.linkingWindowSeconds === undefined
+        ? await getStationLinkingWindowSeconds(stationId)
+        : normalizeLinkingWindowSeconds(snapshot.linkingWindowSeconds)
 
       if (Date.now() - lastReconcileAt >= reconcilePollMs) {
         const summary = await reconcilePendingProxyFiscalizations({
@@ -2305,8 +2307,8 @@ export function startProxyFiscalSenderWorker(opts?: {
       if (rows.length === 0) return
 
       // Full station metadata is only consumed when constructing an invoice.
-      // Keep route resolution, linking window and the actual atomic claim
-      // fresh on every poll; never cache fiscal eligibility or claim results.
+      // Keep route and linking window in one fresh snapshot and the actual
+      // atomic claim fresh on every poll; never cache fiscal eligibility.
       const station = await safeAsync(
         loadStation(stationId),
         'proxySenderWorker.loadStation',
