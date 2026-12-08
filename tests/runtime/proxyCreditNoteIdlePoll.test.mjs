@@ -28,6 +28,9 @@ function fixture() {
   let heartbeats = 0
   let queued = false
   let routeReads = 0
+  let linkingWindow = 30
+  let fallbackReads = 0
+  const claimWindows = []
   const timers = []
   const pending = []
   const { IdlePollPolicy } = load(
@@ -62,15 +65,15 @@ function fixture() {
     },
     async getStationFiscalizationRouteSnapshot() {
       routeReads++
-      return { route: { route: 'proxy', country: 'ZA' }, linkingWindowSeconds: 30 }
+      return { route: { route: 'proxy', country: 'ZA' }, linkingWindowSeconds: linkingWindow }
     },
-    async getStationLinkingWindowSeconds() { throw new Error('redundant linking-window read') },
+    async getStationLinkingWindowSeconds() { fallbackReads++; return 45 },
     normalizeLinkingWindowSeconds(value) { return value },
     async reconcilePendingProxyFiscalizations() {
       return { finalized: 0, failed: 0 }
     },
     async claimEligibleProxyFiscalizationTransactionsRepo(input) {
-      assert.equal(input.linkingWindowSeconds, 30)
+      claimWindows.push(input.linkingWindowSeconds)
       invoiceClaims++
       return []
     },
@@ -102,6 +105,8 @@ function fixture() {
       await settle()
     },
     queue() { queued = true },
+    setLinkingWindow(value) { linkingWindow = value },
+    configReads: () => ({ fallbackReads, claimWindows: [...claimWindows] }),
     stop,
     snapshot: () => ({ invoiceClaims, creditClaims, creditSends, stationLoads, heartbeats, routeReads }),
   }
@@ -135,5 +140,19 @@ test('a real credit-note batch resets polling to the active interval', async () 
   await f.tick(3000)
   assert.equal(f.snapshot().creditSends, 2)
   assert.equal(f.snapshot().invoiceClaims, 4)
+  await f.stop()
+})
+
+test('invoice poll uses fresh linking-window values and retains missing-row fallback', async () => {
+  const f = fixture()
+  await f.settle()
+  f.setLinkingWindow(60)
+  await f.tick(1000)
+  f.setLinkingWindow(null)
+  await f.tick(2000)
+  assert.deepEqual(f.configReads(), { fallbackReads: 0, claimWindows: [30, 60, null] })
+  f.setLinkingWindow(undefined)
+  await f.tick(3000)
+  assert.deepEqual(f.configReads(), { fallbackReads: 1, claimWindows: [30, 60, null, 45] })
   await f.stop()
 })
