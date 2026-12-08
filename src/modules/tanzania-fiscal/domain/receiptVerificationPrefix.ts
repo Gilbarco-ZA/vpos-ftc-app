@@ -41,6 +41,15 @@ export function normalizeTanzaniaReceiptVerificationPrefixOverride(
   return normalized
 }
 
+export class RegisteredTanzaniaReceiptCodeUnavailableError extends Error {
+  constructor() {
+    super(
+      'Registered Tanzania receiptCode is unavailable. Refresh or re-register the device in vpos-proxy, or select Manual override.',
+    )
+    this.name = 'RegisteredTanzaniaReceiptCodeUnavailableError'
+  }
+}
+
 export function resolveTanzaniaReceiptVerificationPrefix(args: {
   mode?: TanzaniaReceiptVerificationPrefixMode | null
   registeredReceiptCode?: unknown
@@ -52,9 +61,7 @@ export function resolveTanzaniaReceiptVerificationPrefix(args: {
       args.registeredReceiptCode,
     )
     if (!receiptCode) {
-      throw new Error(
-        'Registered Tanzania receiptCode is unavailable. Refresh or re-register the device in vpos-proxy, or select Manual override.',
-      )
+      throw new RegisteredTanzaniaReceiptCodeUnavailableError()
     }
     return receiptCode
   }
