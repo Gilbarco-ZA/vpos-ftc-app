@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 
 import { STATUS_VARIANT } from '@/src/shared/status/ui'
+import { encodeFuelPrice, normalizeFuelGradeId, type FuelPricingProduct } from '@/src/modules/forecourt/domain/fuelProductPricing'
 
 import { PageHeader } from '@/components/layout/page-header'
 import CsrfBootstrap from '@/components/security/CsrfBootstrap'
@@ -24,11 +25,20 @@ import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 
-type ProductItem = {
-  id: string
-  productId: string
-  productName: string
-  productCode?: string
+type ProductItem = FuelPricingProduct
+
+function formatProductPrice(product: ProductItem, decimals: number) {
+  return `${product.currency} ${product.unitPrice.toFixed(decimals)}/L`
+}
+
+function describeProductSync(data: { productSync?: Array<{ status: string }>; productSyncDeferred?: boolean }) {
+  if (data.productSyncDeferred) {
+    return 'Catalogue synchronization deferred. Refresh and use Sync active prices after confirming the active bank.'
+  }
+  const results = data.productSync ?? []
+  if (!results.length) return ''
+  const count = (status: string) => results.filter((item) => item.status === status).length
+  return `Catalogue: ${count('synced')} synced, ${count('unchanged')} unchanged, ${count('pending')} pending, ${count('failed')} cloud failed, ${count('local_failed')} local update failed. ${results.some((item) => !['synced', 'unchanged'].includes(item.status)) ? 'Use Sync active prices to retry without resending a price change.' : ''}`
 }
 
 type EntryRow = {
@@ -163,6 +173,8 @@ function getCurrentPriceBank(data?: PriceSetResponseData | null) {
 export default function ForecourtPricingClient() {
   const [csrfToken, setCsrfToken] = useState('')
   const [products, setProducts] = useState<ProductItem[]>([])
+  const [unitPriceDecimals, setUnitPriceDecimals] = useState(2)
+  const [isReconciling, setIsReconciling] = useState(false)
   const [rows, setRows] = useState<EntryRow[]>([makeRow()])
   const [applyMode, setApplyMode] = useState<ApplyMode>('now')
   const [effectiveAt, setEffectiveAt] = useState('')
@@ -195,24 +207,15 @@ export default function ForecourtPricingClient() {
   )
 
   const loadProducts = useCallback(async () => {
-    const res = await fetch('/api/products', { cache: 'no-store' })
+    const res = await fetch('/api/setup/forecourt/pricing/products', { cache: 'no-store' })
     const body = await res.json().catch(() => ({}))
     if (!res.ok || body?.ok === false || body?.success === false) {
       throw new Error(
         body?.error?.message ?? body?.message ?? 'Unable to load products',
       )
     }
-    const list = Array.isArray(body?.data) ? body.data : []
-    setProducts(
-      list.map((item: any) => ({
-        id: String(item.id ?? item.productId ?? ''),
-        productId: String(item.productId ?? item.id ?? ''),
-        productName: String(
-          item.productName ?? item.name ?? item.productId ?? '',
-        ),
-        productCode: item.productCode ? String(item.productCode) : undefined,
-      })),
-    )
+    setProducts(Array.isArray(body?.data?.products) ? body.data.products : [])
+    setUnitPriceDecimals(Number(body?.data?.unitPriceDecimals ?? 2))
   }, [])
 
   const loadFuelPricePolling = useCallback(async () => {
@@ -311,8 +314,18 @@ export default function ForecourtPricingClient() {
   const hasPendingEntries = pending.length > 0
   const canSubmit = useMemo(() => {
     if (applyMode === 'scheduled' && !effectiveAt) return false
-    return rows.some((row) => row.productId && row.price.trim())
-  }, [applyMode, effectiveAt, rows])
+    const selected = rows.filter((row) => row.productId || row.price.trim())
+    if (!selected.length || new Set(selected.map((row) => row.productId)).size !== selected.length) return false
+    return selected.every((row) => {
+      if (!products.some((product) => product.id === row.productId && product.gradeId)) return false
+      try {
+        encodeFuelPrice(row.price.trim(), unitPriceDecimals)
+        return true
+      } catch {
+        return false
+      }
+    })
+  }, [applyMode, effectiveAt, rows, products, unitPriceDecimals])
 
   const saveFuelPricePolling = useCallback(async () => {
     setSubmitError(null)
@@ -395,7 +408,7 @@ export default function ForecourtPricingClient() {
       setSubmitMessage(
         `Cloud fuel price check succeeded: fetched ${Number(result.fetched ?? 0)}, applied ${Number(result.applied ?? 0)}, skipped ${Number(result.skipped ?? 0)}.`,
       )
-      await refreshPriceState()
+      await Promise.all([refreshPriceState(), loadProducts()])
     } catch (err) {
       setSubmitError(
         err instanceof Error
@@ -405,7 +418,28 @@ export default function ForecourtPricingClient() {
     } finally {
       setIsCheckingFuelPrices(false)
     }
-  }, [csrfToken, loadFuelPricePolling, refreshPriceState])
+  }, [csrfToken, loadFuelPricePolling, refreshPriceState, loadProducts])
+
+  const reconcilePrices = useCallback(async () => {
+    setSubmitError(null)
+    setSubmitMessage(null)
+    setIsReconciling(true)
+    try {
+      const res = await fetch('/api/setup/forecourt/pricing/products', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken },
+        body: JSON.stringify({ action: 'reconcile', csrf_token: csrfToken }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok || body?.success !== true) throw new Error(body?.error?.message ?? 'Unable to synchronize active prices')
+      setSubmitMessage(describeProductSync(body.data) || 'No mapped Fuel products to synchronize.')
+      await Promise.all([refreshPriceState(), loadProducts()])
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Unable to synchronize active prices')
+    } finally {
+      setIsReconciling(false)
+    }
+  }, [csrfToken, refreshPriceState, loadProducts])
 
   const handleSubmit = useCallback(async () => {
     setSubmitError(null)
@@ -432,14 +466,14 @@ export default function ForecourtPricingClient() {
     setIsSubmitting(true)
     try {
       const applyNow = applyMode === 'now'
-      const res = await fetch('/api/pos/doms/changeGradePrices', {
+      const res = await fetch('/api/setup/forecourt/pricing/products', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken },
         body: JSON.stringify({
           applyNow,
           ...(applyNow ? {} : { effectiveAt }),
           entries,
-          replaceExistingAtSameActivation: !applyNow,
+          csrf_token: csrfToken,
         }),
       })
       const body = await res.json().catch(() => ({}))
@@ -469,20 +503,18 @@ export default function ForecourtPricingClient() {
         baseMessage = 'Price update sent to DOMS.'
       }
 
-      setSubmitMessage(
-        submitWarnings.length > 0
-          ? `${baseMessage} ${submitWarnings.join(' ')}`
-          : baseMessage,
-      )
-      await refreshPriceState()
+      setSubmitMessage([baseMessage, describeProductSync(data), ...submitWarnings].filter(Boolean).join(' '))
+      if (data?.controllerAccepted) setRows([makeRow()])
+      await Promise.all([refreshPriceState(), loadProducts()])
     } catch (err) {
       setSubmitError(
-        err instanceof Error ? err.message : 'Failed to update DOMS prices',
+        `${err instanceof Error ? err.message : 'Unable to confirm DOMS prices'}. Refresh the active price bank before retrying.`,
       )
+      await Promise.allSettled([refreshPriceState(), loadProducts()])
     } finally {
       setIsSubmitting(false)
     }
-  }, [applyMode, effectiveAt, refreshPriceState, rows])
+  }, [applyMode, effectiveAt, refreshPriceState, loadProducts, rows, csrfToken])
 
   return (
     <div className="space-y-4">
@@ -761,9 +793,9 @@ export default function ForecourtPricingClient() {
                   Update product prices
                 </div>
                 <p className="text-xs text-[var(--text-muted)]">
-                  Apply now sends DOMS a zero activation timestamp for immediate
-                  activation. Schedule keeps the existing future activation
-                  workflow.
+                  Only active products in the imported Fuel category are shown.
+                  Select a mapped product and enter the new price per litre.
+                  Current catalogue prices and controller price-group prices are shown separately.
                 </p>
               </div>
 
@@ -808,6 +840,10 @@ export default function ForecourtPricingClient() {
                 </div>
               )}
 
+              {products.length === 0 ? (
+                <EmptyState title="No Fuel products" description="Import PSS config.xml to create the Fuel category and grade mappings." />
+              ) : null}
+
               <div className="space-y-3">
                 {rows.map((row, index) => (
                   <div
@@ -821,35 +857,49 @@ export default function ForecourtPricingClient() {
                       <Select
                         value={row.productId}
                         onChange={(e) =>
-                          updateRow(row.id, { productId: e.target.value })
+                          updateRow(row.id, { productId: e.target.value, price: '' })
                         }
                       >
                         <option value="">Select product</option>
                         {products.map((product) => (
                           <option
                             key={product.id}
-                            value={product.productId || product.id}
+                            value={product.id}
+                            disabled={!product.gradeId}
                           >
-                            {product.productName} (
-                            {product.productId || product.id})
+                            {product.productName} ({product.productCode}) — {formatProductPrice(product, unitPriceDecimals)}{!product.gradeId ? ' — not mapped' : ''}
                           </option>
                         ))}
                       </Select>
+                      {(() => {
+                        const product = products.find((item) => item.id === row.productId)
+                        if (!product) return null
+                        const gradeIndex = currentBank?.fcGradeIds.findIndex((id: unknown) => normalizeFuelGradeId(id) === product.gradeId) ?? -1
+                        return (
+                          <div className="text-xs text-[var(--text-muted)]">
+                            Catalogue: {formatProductPrice(product, unitPriceDecimals)} · Sync: {product.lastSyncStatus ?? 'unknown'}
+                            <div>
+                              {gradeIndex >= 0 && currentBank
+                                ? currentBank.fcPriceGroupIds.map((id: unknown, index: number) => {
+                                    const value = String(currentBank.fcPriceGroups[index]?.[gradeIndex] ?? '')
+                                    return `Group ${String(id)}: ${/^\d{1,6}$/.test(value) ? (Number(value) / 10 ** unitPriceDecimals).toFixed(unitPriceDecimals) : 'unavailable'}`
+                                  }).join(' · ')
+                                : 'Controller price unavailable'}
+                            </div>
+                          </div>
+                        )
+                      })()}
                     </label>
 
                     <label className="space-y-1">
                       <span className="text-xs font-medium text-[var(--text-primary)]">
-                        Raw price
+                        New price per litre (all groups)
                       </span>
                       <Input
-                        inputMode="numeric"
-                        placeholder="2199"
+                        inputMode="decimal"
+                        placeholder={unitPriceDecimals ? (25).toFixed(unitPriceDecimals) : '25'}
                         value={row.price}
-                        onChange={(e) =>
-                          updateRow(row.id, {
-                            price: e.target.value.replace(/[^0-9]/g, ''),
-                          })
-                        }
+                        onChange={(e) => updateRow(row.id, { price: e.target.value })}
                       />
                     </label>
 
@@ -873,7 +923,7 @@ export default function ForecourtPricingClient() {
                 <Button
                   variant="primary"
                   onClick={handleSubmit}
-                  disabled={!canSubmit || isSubmitting}
+                  disabled={!canSubmit || isSubmitting || isReconciling || !csrfToken || isRefreshing}
                 >
                   {isSubmitting
                     ? applyMode === 'now'
@@ -883,7 +933,20 @@ export default function ForecourtPricingClient() {
                       ? 'Apply on DOMS'
                       : 'Schedule on DOMS'}
                 </Button>
+                <Button
+                  variant="secondary"
+                  onClick={reconcilePrices}
+                  disabled={isSubmitting || isReconciling || !csrfToken || isRefreshing || !products.some((product) => product.gradeId)}
+                >
+                  {isReconciling ? 'Synchronizing…' : 'Sync active prices'}
+                </Button>
               </div>
+              <p className="text-xs text-[var(--text-muted)]">
+                Verified immediate updates save the local product price and attempt cloud sync.
+                For scheduled activations or failed sync, use Sync active prices after activation.
+                It reads DOMS without submitting another price change. Catalogue price uses group 01
+                when present, otherwise the first group, matching PSS import.
+              </p>
 
               {submitError ? (
                 <div className="rounded-card border border-rose-300/40 bg-rose-500/10 p-3 text-sm text-rose-100">

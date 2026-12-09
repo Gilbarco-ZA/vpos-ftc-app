@@ -25,6 +25,14 @@ Immediate price updates are verified against the controller's full active price 
 
 An acknowledged change is not proof that every physical dispenser has activated the new price. If the connection is interrupted after acknowledgement, read the active bank and reconcile the outcome before another mutation. Preserve controller-side activation delays and do not bypass them.
 
+## Fuel product price maintenance
+
+The Forecourt Pricing page uses a dedicated authenticated, CSRF-protected manual pricing endpoint. Its product selector is restricted to active products assigned to the station's imported Fuel category (code FUEL preferred, legacy Fuel name supported). A product must resolve unambiguously through the PSS import's grade-to-product UUID map to be selectable. Product IDs alone are not treated as grade identifiers. The selector shows the current catalogue price and the selected product's active DOMS price groups separately.
+
+Operators enter a decimal price per litre; it is converted exactly to the station's configured unit-price precision (0–3 decimals) before sending the existing complete-bank JPL mutation. Manual product updates apply to all price groups for the selected grade. Following successful immediate active-bank verification, the selected catalogue products receive the confirmed price in unit_price and ext_unit_price; other product attributes and unrelated products are preserved. A local catalogue price represents group 01 when present, otherwise the first returned group, consistent with the PSS import convention. The existing country-specific product sync service attempts cloud registration/update through vpos-proxy after the local write. A failed or unavailable proxy must not cause a repeat DOMS mutation; it leaves the local price saved with an explicit pending/failed result. Unchanged, already-synced prices do not require another local write or cloud upload.
+
+Scheduled updates and acknowledged but unverified immediate changes do not update the catalogue prematurely. Use **Sync active prices** after scheduled activation or after a connection or proxy failure. It reads the actual current controller bank, reconciles mapped active Fuel products and retries pending/failed catalogue sync without submitting another price change. This is an explicit reconciliation operation; it does not install an additional polling worker. Automatic scheduled-activation reconciliation and durable cloud retry orchestration remain separate follow-up work. Manual operations serialize within a process per station; existing legacy/cloud price-polling pathways are unchanged, so concurrent independent pricing writers must still be avoided during qualification.
+
 ## Safety properties
 
 - Commands must retain correlation and timeout diagnostics.
