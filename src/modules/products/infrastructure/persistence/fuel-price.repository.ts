@@ -66,8 +66,10 @@ export async function finishFuelPriceSyncRepo(params: {
   status: 'synced' | 'failed'
 }) {
   const result = await query(
-    `UPDATE products SET last_sync_status = $4, last_sync_at = NOW(),
-       last_sync_message = CASE WHEN $4 = 'synced' THEN NULL
+    // Explicitly type the shared parameter in both SQL contexts. PostgreSQL
+    // otherwise infers varchar from the column and text from the comparison.
+    `UPDATE products SET last_sync_status = $4::varchar, last_sync_at = NOW(),
+       last_sync_message = CASE WHEN $4::varchar = 'synced' THEN NULL
          ELSE 'DOMS price saved locally; cloud sync failed' END,
        updated_at = NOW()
      WHERE station_id = $1 AND id = $2 AND updated_at = $3::timestamptz`,
