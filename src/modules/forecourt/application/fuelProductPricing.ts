@@ -107,48 +107,86 @@ async function syncActiveProducts(
   return results
 }
 
+type FuelPricingDeps = {
+  getProducts: typeof getFuelPricingProducts
+  execute: typeof executePosDomsCommand
+  syncActive: typeof syncActiveProducts
+}
+
+const defaultDeps: FuelPricingDeps = {
+  getProducts: getFuelPricingProducts,
+  execute: executePosDomsCommand,
+  syncActive: syncActiveProducts,
+}
+
+// Serialize the manual pricing page operations within this process. Existing
+// legacy and cloud polling paths retain their own command contracts.
+const busyStations = new Set<string>()
+async function withManualPricingOperation<T>(stationId: string, run: () => Promise<T>) {
+  if (busyStations.has(stationId)) {
+    throw new FuelPricingInputError('A pricing operation is already running for this station')
+  }
+  busyStations.add(stationId)
+  try {
+    return await run()
+  } finally {
+    busyStations.delete(stationId)
+  }
+}
+
 export async function changeFuelProductPrices(
   stationId: string,
   actor: PricingActor,
   input: { applyNow: boolean; effectiveAt?: string; entries: unknown },
+  overrides: Partial<FuelPricingDeps> = {},
 ) {
-  const { products, unitPriceDecimals } = await getFuelPricingProducts(stationId)
-  const entries = buildFuelPriceEntries(products, input.entries, unitPriceDecimals)
-  if (!input.applyNow && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(input.effectiveAt ?? '')) {
-    throw new FuelPricingInputError('Select a valid controller-local activation date and time')
-  }
-  const result = await executePosDomsCommand(stationId, 'changeGradePrices', {
-    applyNow: input.applyNow,
-    ...(input.applyNow ? {} : { effectiveAt: input.effectiveAt }),
-    entries: entries.map(({ gradeId, price }) => ({ gradeId, price })),
-    replaceExistingAtSameActivation: !input.applyNow,
-  }, { userId: actor.id })
-  if (!result.success) return result
-  const data = result.data
-  if (!input.applyNow || data?.verifiedOnController !== true) {
-    return { ...result, data: { ...data, productSync: [], productSyncDeferred: true } }
-  }
+  const deps = { ...defaultDeps, ...overrides }
+  return await withManualPricingOperation(stationId, async () => {
+    const { products, unitPriceDecimals } = await deps.getProducts(stationId)
+    const entries = buildFuelPriceEntries(products, input.entries, unitPriceDecimals)
+    if (!input.applyNow && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(input.effectiveAt ?? '')) {
+      throw new FuelPricingInputError('Select a valid controller-local activation date and time')
+    }
+    const result = await deps.execute(stationId, 'changeGradePrices', {
+      applyNow: input.applyNow,
+      ...(input.applyNow ? {} : { effectiveAt: input.effectiveAt }),
+      entries: entries.map(({ gradeId, price }) => ({ gradeId, price })),
+      replaceExistingAtSameActivation: !input.applyNow,
+    }, { userId: actor.id })
+    if (!result.success) return result
+    const data = result.data
+    if (!input.applyNow || data?.verifiedOnController !== true) {
+      return { ...result, data: { ...data, productSync: [], productSyncDeferred: true } }
+    }
 
-  // A successful controller change remains successful even if catalogue or
-  // proxy synchronization fails. The operator can reconcile without resending.
-  try {
-    const productSync = await syncActiveProducts(
-      stationId, actor, entries.map((entry) => entry.product),
-      data.activePriceSet, unitPriceDecimals,
-    )
-    return { ...result, data: { ...data, productSync } }
-  } catch {
-    return { ...result, data: { ...data, productSync: [], productSyncDeferred: true } }
-  }
+    // A successful controller change remains successful even if catalogue or
+    // proxy synchronization fails. The operator can reconcile without resending.
+    try {
+      const productSync = await deps.syncActive(
+        stationId, actor, entries.map((entry) => entry.product),
+        data.activePriceSet, unitPriceDecimals,
+      )
+      return { ...result, data: { ...data, productSync } }
+    } catch {
+      return { ...result, data: { ...data, productSync: [], productSyncDeferred: true } }
+    }
+  })
 }
 
-export async function reconcileActiveFuelProductPrices(stationId: string, actor: PricingActor) {
-  const { products, unitPriceDecimals } = await getFuelPricingProducts(stationId)
-  const result = await executePosDomsCommand(stationId, 'getGradePrices', { type: 'current' })
-  if (!result.success) throw new Error('Unable to read the active DOMS price bank')
-  const productSync = await syncActiveProducts(
-    stationId, actor, products.filter((product) => product.gradeId),
-    result.data?.current, unitPriceDecimals,
-  )
-  return { productSync }
+export async function reconcileActiveFuelProductPrices(
+  stationId: string,
+  actor: PricingActor,
+  overrides: Partial<FuelPricingDeps> = {},
+) {
+  const deps = { ...defaultDeps, ...overrides }
+  return await withManualPricingOperation(stationId, async () => {
+    const { products, unitPriceDecimals } = await deps.getProducts(stationId)
+    const result = await deps.execute(stationId, 'getGradePrices', { type: 'current' })
+    if (!result.success) throw new Error('Unable to read the active DOMS price bank')
+    const productSync = await deps.syncActive(
+      stationId, actor, products.filter((product) => product.gradeId),
+      result.data?.current, unitPriceDecimals,
+    )
+    return { productSync }
+  })
 }
