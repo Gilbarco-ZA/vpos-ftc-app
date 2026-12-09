@@ -13,8 +13,8 @@ const product = {
   productCode: 'G2', unitPrice: 20.26, currency: 'ZAR',
   gradeId: '02', lastSyncStatus: 'synced',
 }
-const request = { applyNow: true, entries: [{ productId: product.id, price: '25.00' }] }
-const bank = { data: { FcPriceSetId: '92', FcGradeId: ['02'], FcPriceGroupId: ['01'], FcPriceGroups: [['002500']] } }
+const request = { applyNow: true, entries: [{ productId: product.id, price: '20000' }] }
+const bank = { data: { FcPriceSetId: '92', FcGradeId: ['02'], FcPriceGroupId: ['01'], FcPriceGroups: [['020000']] } }
 const getProducts = async () => ({ products: [product], unitPriceDecimals: 2 })
 
 it('syncs only selected products using verified active readback', async () => {
@@ -34,7 +34,7 @@ it('syncs only selected products using verified active readback', async () => {
       return [{ productId: '2', status: 'synced' }]
     },
   })
-  assert.deepEqual(commands, [{ station: stationId, command: 'changeGradePrices', body: { applyNow: true, entries: [{ gradeId: '02', price: '2500' }], replaceExistingAtSameActivation: false } }])
+  assert.deepEqual(commands, [{ station: stationId, command: 'changeGradePrices', body: { applyNow: true, entries: [{ gradeId: '02', price: '20000' }], replaceExistingAtSameActivation: false } }])
   assert.equal(result.success, true)
   assert.equal(result.success && result.data.productSync[0].status, 'synced')
 })

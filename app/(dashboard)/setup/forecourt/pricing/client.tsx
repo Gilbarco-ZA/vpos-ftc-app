@@ -4,7 +4,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 
 import { STATUS_VARIANT } from '@/src/shared/status/ui'
-import { encodeFuelPrice, normalizeFuelGradeId, type FuelPricingProduct } from '@/src/modules/forecourt/domain/fuelProductPricing'
+import {
+  FUEL_PRICE_ENCODING,
+  fuelPriceInputError,
+  normalizeFuelGradeId,
+  previewFuelPrice,
+  type FuelPricingProduct,
+} from '@/src/modules/forecourt/domain/fuelProductPricing'
 
 import { PageHeader } from '@/components/layout/page-header'
 import CsrfBootstrap from '@/components/security/CsrfBootstrap'
@@ -318,12 +324,7 @@ export default function ForecourtPricingClient() {
     if (!selected.length || new Set(selected.map((row) => row.productId)).size !== selected.length) return false
     return selected.every((row) => {
       if (!products.some((product) => product.id === row.productId && product.gradeId)) return false
-      try {
-        encodeFuelPrice(row.price.trim(), unitPriceDecimals)
-        return true
-      } catch {
-        return false
-      }
+      return fuelPriceInputError(row.price.trim(), unitPriceDecimals) === null
     })
   }, [applyMode, effectiveAt, rows, products, unitPriceDecimals])
 
@@ -470,6 +471,7 @@ export default function ForecourtPricingClient() {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken },
         body: JSON.stringify({
+          priceEncoding: FUEL_PRICE_ENCODING,
           applyNow,
           ...(applyNow ? {} : { effectiveAt }),
           entries,
@@ -505,7 +507,11 @@ export default function ForecourtPricingClient() {
 
       setSubmitMessage([baseMessage, describeProductSync(data), ...submitWarnings].filter(Boolean).join(' '))
       if (data?.controllerAccepted) setRows([makeRow()])
-      await Promise.all([refreshPriceState(), loadProducts()])
+      // Refresh failure after a confirmed mutation is not a failed mutation.
+      const refreshResults = await Promise.allSettled([refreshPriceState(), loadProducts()])
+      if (refreshResults[1].status === 'rejected') {
+        setSubmitMessage((previous) => `${previous ?? ''} Catalogue refresh unavailable. Reload the page; do not resend the price change.`)
+      }
     } catch (err) {
       setSubmitError(
         `${err instanceof Error ? err.message : 'Unable to confirm DOMS prices'}. Refresh the active price bank before retrying.`,
@@ -794,7 +800,8 @@ export default function ForecourtPricingClient() {
                 </div>
                 <p className="text-xs text-[var(--text-muted)]">
                   Only active products in the imported Fuel category are shown.
-                  Select a mapped product and enter the new price per litre.
+                  Enter a raw whole-number DOMS price without a decimal point.
+                  The configured unit-price precision determines the displayed price per litre.
                   Current catalogue prices and controller price-group prices are shown separately.
                 </p>
               </div>
@@ -893,14 +900,28 @@ export default function ForecourtPricingClient() {
 
                     <label className="space-y-1">
                       <span className="text-xs font-medium text-[var(--text-primary)]">
-                        New price per litre (all groups)
+                        Raw DOMS price (all groups)
                       </span>
                       <Input
-                        inputMode="decimal"
-                        placeholder={unitPriceDecimals ? (25).toFixed(unitPriceDecimals) : '25'}
+                        inputMode="numeric"
+                        placeholder="20000"
                         value={row.price}
                         onChange={(e) => updateRow(row.id, { price: e.target.value })}
                       />
+                      {(() => {
+                        const value = row.price.trim()
+                        if (!value) {
+                          return <span className="block text-xs text-[var(--text-muted)]">Raw integer, maximum 999999.</span>
+                        }
+                        const error = fuelPriceInputError(value, unitPriceDecimals)
+                        if (error) return <span role="alert" className="block text-xs text-rose-500">{error}</span>
+                        const currency = products.find((item) => item.id === row.productId)?.currency ?? ''
+                        return (
+                          <span className="block text-xs text-[var(--text-muted)]">
+                            New price: {currency} {previewFuelPrice(value, unitPriceDecimals)}/L
+                          </span>
+                        )
+                      })()}
                     </label>
 
                     <div className="flex items-end">

@@ -8,17 +8,22 @@ import {
   reconcileActiveFuelProductPrices,
 } from '@/src/modules/forecourt/application/fuelProductPricing'
 
-import { FuelPricingInputError } from '@/src/modules/forecourt/domain/fuelProductPricing'
+import {
+  FUEL_PRICE_ENCODING,
+  FUEL_PRICE_INPUT_PATTERN,
+  FuelPricingInputError,
+} from '@/src/modules/forecourt/domain/fuelProductPricing'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 const changeSchema = z.object({
+  priceEncoding: z.literal(FUEL_PRICE_ENCODING),
   applyNow: z.boolean(),
   effectiveAt: z.string().optional(),
   entries: z.array(z.object({
     productId: z.string().uuid(),
-    price: z.string().regex(/^\d{1,6}(?:\.\d{1,3})?$/),
+    price: z.string().regex(FUEL_PRICE_INPUT_PATTERN),
   })).min(1).max(99),
 })
 
@@ -32,6 +37,10 @@ export const POST = defineMutationRoute({
   handler: async (_req, { user, body }) => {
     if (body?.action === 'reconcile') {
       return ok(await reconcileActiveFuelProductPrices(user.stationId, user))
+    }
+    // Do not reinterpret values submitted by an older decimal-entry page.
+    if (body?.priceEncoding !== FUEL_PRICE_ENCODING) {
+      return badRequest('Pricing input format changed. Reload the page and enter the raw DOMS price.')
     }
     const parsed = changeSchema.safeParse(body)
     if (!parsed.success) return badRequest('Invalid Fuel product price update')
