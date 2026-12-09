@@ -16,6 +16,7 @@ import {
 } from '@/src/modules/products/application/services/product-service'
 import {
   activeFuelPrices,
+  FuelPricingInputError,
   buildFuelPriceEntries,
   resolveImportedFuelGrade,
   type FuelPricingProduct,
@@ -114,7 +115,7 @@ export async function changeFuelProductPrices(
   const { products, unitPriceDecimals } = await getFuelPricingProducts(stationId)
   const entries = buildFuelPriceEntries(products, input.entries, unitPriceDecimals)
   if (!input.applyNow && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(input.effectiveAt ?? '')) {
-    throw new Error('Select a valid controller-local activation date and time')
+    throw new FuelPricingInputError('Select a valid controller-local activation date and time')
   }
   const result = await executePosDomsCommand(stationId, 'changeGradePrices', {
     applyNow: input.applyNow,
