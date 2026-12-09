@@ -8,6 +8,8 @@ import {
   reconcileActiveFuelProductPrices,
 } from '@/src/modules/forecourt/application/fuelProductPricing'
 
+import { FuelPricingInputError } from '@/src/modules/forecourt/domain/fuelProductPricing'
+
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
@@ -33,8 +35,13 @@ export const POST = defineMutationRoute({
     }
     const parsed = changeSchema.safeParse(body)
     if (!parsed.success) return badRequest('Invalid Fuel product price update')
-    const result = await changeFuelProductPrices(user.stationId, user, parsed.data)
-    if (!result.success) return badRequest(result.message || 'Unable to confirm DOMS price update')
-    return ok(result.data)
+    try {
+      const result = await changeFuelProductPrices(user.stationId, user, parsed.data)
+      if (!result.success) return badRequest(result.message || 'Unable to confirm DOMS price update')
+      return ok(result.data)
+    } catch (error) {
+      if (error instanceof FuelPricingInputError) return badRequest(error.message)
+      throw error
+    }
   },
 })
