@@ -5,6 +5,8 @@ import {
   activeFuelPrices,
   buildFuelPriceEntries,
   encodeFuelPrice,
+  previewFuelPrice,
+  fuelPriceInputError,
   resolveImportedFuelGrade,
   type FuelPricingProduct,
 } from '../../src/modules/forecourt/domain/fuelProductPricing'
@@ -28,20 +30,39 @@ describe('Fuel pricing catalogue policy', () => {
     assert.equal(resolveImportedFuelGrade(product.id, { '02': product.id, '2': 'another-product' }), null)
   })
 
-  it('converts decimal prices with exact configured scaling', () => {
-    assert.equal(encodeFuelPrice('25.00', 2), '2500')
-    assert.equal(encodeFuelPrice('25', 2), '2500')
-    assert.equal(encodeFuelPrice('25.123', 3), '25123')
-    assert.equal(encodeFuelPrice('2500', 0), '2500')
-    for (const value of ['0', '-1', '25.001', '25,00', '1e3', '10000.00', '']) {
+  it('sends raw DOMS integer values without rescaling at any configured precision', () => {
+    for (const decimals of [0, 1, 2, 3]) {
+      assert.equal(encodeFuelPrice('20000', decimals), '20000')
+      assert.equal(encodeFuelPrice('002500', decimals), '2500')
+      assert.equal(encodeFuelPrice('999999', decimals), '999999')
+    }
+    assert.equal(previewFuelPrice('20000', 2), '200.00')
+    assert.equal(previewFuelPrice('20000', 0), '20000')
+    assert.equal(previewFuelPrice('20000', 3), '20.000')
+    assert.equal(fuelPriceInputError('20000', 2), null)
+    assert.match(fuelPriceInputError('9999999999', 2) ?? '', /999999/)
+    for (const value of ['0', '-1', '25.00', '25,00', '1e3', '1000000', '9999999999', '']) {
       assert.throws(() => encodeFuelPrice(value, 2))
     }
+    assert.throws(() => encodeFuelPrice('20000', 4))
+    assert.throws(() => encodeFuelPrice('20000', -1))
+  })
+
+  it('decodes the verified raw bank exactly once for catalogue persistence', () => {
+    const bank = {
+      fcPriceGroupIds: ['01', '02'],
+      fcGradeIds: ['05', '06'],
+      fcPriceGroups: [['020000', '001000'], ['020000', '001000']],
+    }
+    assert.deepEqual([...activeFuelPrices(bank, 2)], [['05', 200], ['06', 10]])
+    assert.deepEqual([...activeFuelPrices(bank, 0)], [['05', 20000], ['06', 1000]])
+    assert.deepEqual([...activeFuelPrices(bank, 3)], [['05', 20], ['06', 1]])
   })
 
   it('rejects unmapped, unknown and duplicate product selections', () => {
-    const entry = { productId: product.id, price: '25.00' }
+    const entry = { productId: product.id, price: '20000' }
     assert.deepEqual(buildFuelPriceEntries([product], [entry], 2), [
-      { product, gradeId: '02', price: '2500' },
+      { product, gradeId: '02', price: '20000' },
     ])
     assert.throws(() => buildFuelPriceEntries([product], [{ ...entry, productId: '2' }], 2))
     assert.throws(() => buildFuelPriceEntries([{ ...product, gradeId: null }], [entry], 2))
