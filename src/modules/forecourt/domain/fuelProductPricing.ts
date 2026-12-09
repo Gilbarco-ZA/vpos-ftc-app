@@ -9,6 +9,8 @@ export type FuelPricingProduct = {
   lastSyncStatus: string | null
 }
 
+export class FuelPricingInputError extends Error {}
+
 export function normalizeFuelGradeId(value: unknown): string | null {
   const raw = String(value ?? '').trim()
   return /^\d{1,2}$/.test(raw) && Number(raw) > 0
@@ -33,15 +35,15 @@ export function resolveImportedFuelGrade(
 
 export function encodeFuelPrice(input: unknown, decimals: number): string {
   if (typeof input !== 'string' || !/^\d+(?:\.\d+)?$/.test(input)) {
-    throw new Error('Enter a valid decimal price per litre')
+    throw new FuelPricingInputError('Enter a valid decimal price per litre')
   }
   const [whole, fraction = ''] = input.split('.')
   if (fraction.length > decimals) {
-    throw new Error(`Price supports at most ${decimals} decimal places`)
+    throw new FuelPricingInputError(`Price supports at most ${decimals} decimal places`)
   }
   const wire = (whole + fraction.padEnd(decimals, '0')).replace(/^0+(?=\d)/, '')
   if (!/^\d{1,6}$/.test(wire) || Number(wire) <= 0) {
-    throw new Error('Price must be positive and fit the DOMS price field')
+    throw new FuelPricingInputError('Price must be positive and fit the DOMS price field')
   }
   return wire
 }
@@ -77,13 +79,13 @@ export function buildFuelPriceEntries(
   decimals: number,
 ) {
   if (!Array.isArray(entries) || !entries.length || entries.length > products.length) {
-    throw new Error('Select at least one mapped Fuel product')
+    throw new FuelPricingInputError('Select at least one mapped Fuel product')
   }
   const seen = new Set<string>()
   return entries.map((entry) => {
     const product = products.find((item) => item.id === entry?.productId)
     if (!product?.gradeId || seen.has(product.gradeId)) {
-      throw new Error('Select a distinct, mapped Fuel product')
+      throw new FuelPricingInputError('Select a distinct, mapped Fuel product')
     }
     seen.add(product.gradeId)
     return { product, gradeId: product.gradeId, price: encodeFuelPrice(entry.price, decimals) }
