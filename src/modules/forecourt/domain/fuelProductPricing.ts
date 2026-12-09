@@ -33,19 +33,46 @@ export function resolveImportedFuelGrade(
     : null
 }
 
+// Manual prices are raw FC_PRICE_E integers, not decimal currency amounts.
+// DPP FC_PRICE_E supports 0..999999; never rescale or truncate the wire value.
+export const FUEL_PRICE_ENCODING = 'doms-wire-integer' as const
+export const FUEL_PRICE_INPUT_PATTERN = /^\d{1,10}$/
+export const MAX_DOMS_WIRE_PRICE = 999999
+
+function assertUnitPriceDecimals(decimals: number) {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 3) {
+    throw new FuelPricingInputError('Invalid station unit-price decimal configuration')
+  }
+}
+
 export function encodeFuelPrice(input: unknown, decimals: number): string {
-  if (typeof input !== 'string' || !/^\d+(?:\.\d+)?$/.test(input)) {
-    throw new FuelPricingInputError('Enter a valid decimal price per litre')
+  assertUnitPriceDecimals(decimals)
+  if (typeof input !== 'string' || !FUEL_PRICE_INPUT_PATTERN.test(input)) {
+    throw new FuelPricingInputError('Enter a raw whole-number DOMS price without a decimal point')
   }
-  const [whole, fraction = ''] = input.split('.')
-  if (fraction.length > decimals) {
-    throw new FuelPricingInputError(`Price supports at most ${decimals} decimal places`)
+  const wire = input.replace(/^0+(?=\d)/, '')
+  if (Number(wire) <= 0) {
+    throw new FuelPricingInputError('Price must be greater than zero')
   }
-  const wire = (whole + fraction.padEnd(decimals, '0')).replace(/^0+(?=\d)/, '')
-  if (!/^\d{1,6}$/.test(wire) || Number(wire) <= 0) {
-    throw new FuelPricingInputError('Price must be positive and fit the DOMS price field')
+  if (Number(wire) > MAX_DOMS_WIRE_PRICE) {
+    throw new FuelPricingInputError(
+      `DOMS FC_PRICE_E supports a maximum raw value of ${MAX_DOMS_WIRE_PRICE} (${(MAX_DOMS_WIRE_PRICE / 10 ** decimals).toFixed(decimals)} per litre at this station's precision)`,
+    )
   }
   return wire
+}
+
+export function previewFuelPrice(input: string, decimals: number): string {
+  return (Number(encodeFuelPrice(input, decimals)) / 10 ** decimals).toFixed(decimals)
+}
+
+export function fuelPriceInputError(input: string, decimals: number): string | null {
+  try {
+    encodeFuelPrice(input, decimals)
+    return null
+  } catch (error) {
+    return error instanceof Error ? error.message : 'Invalid fuel price'
+  }
 }
 
 type ActiveBank = {
@@ -57,6 +84,7 @@ type ActiveBank = {
 // Match the PSS import convention: price group 01, otherwise first group.
 // Require a complete, unambiguous bank before updating catalogue prices.
 export function activeFuelPrices(bank: ActiveBank, decimals: number): Map<string, number> {
+  assertUnitPriceDecimals(decimals)
   const groups = bank.fcPriceGroupIds
   const grades = bank.fcGradeIds
   const matrix = bank.fcPriceGroups
