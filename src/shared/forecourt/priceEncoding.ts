@@ -22,7 +22,7 @@ export function encodeCurrencyDecimalPrice(input: unknown, decimals: number): st
   const text = typeof input === 'number' && Number.isFinite(input)
     ? String(input)
     : typeof input === 'string' ? input : ''
-  if (!CURRENCY_PRICE_INPUT_PATTERN.test(text)) {
+  if (text !== text.trim() || !CURRENCY_PRICE_INPUT_PATTERN.test(text)) {
     throw new Error('Enter a non-negative currency price using a decimal point')
   }
   const [whole, fraction = ''] = text.split('.')
