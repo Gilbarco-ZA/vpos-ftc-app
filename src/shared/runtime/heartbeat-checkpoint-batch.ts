@@ -85,6 +85,7 @@ type Pending = {
 export class HeartbeatCheckpointBatcher {
   private readonly pending = new Map<string, Pending>()
   private timer: ReturnType<typeof setTimeout> | null = null
+  private readonly inFlight = new Set<Promise<void>>()
   private active = 0
   private batches = 0
   private committedBatches = 0
@@ -125,7 +126,14 @@ export class HeartbeatCheckpointBatcher {
     this.active++
     this.batches++
     this.largestBatch = Math.max(this.largestBatch, jobs.length)
-    void this.commit(jobs)
+    const work = this.commit(jobs)
+    this.inFlight.add(work)
+    void work.then(() => this.inFlight.delete(work), () => this.inFlight.delete(work))
+  }
+
+  async drain(): Promise<void> {
+    this.flush()
+    await Promise.all([...this.inFlight])
   }
 
   private async commit(jobs: Array<[string, Pending]>): Promise<void> {
