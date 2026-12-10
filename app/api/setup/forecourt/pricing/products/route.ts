@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import { CURRENCY_PRICE_INPUT_PATTERN } from '@/src/shared/forecourt/priceEncoding'
+
 import { badRequest, ok } from '@/src/platform/web/api/response'
 import { defineGetRoute, defineMutationRoute } from '@/src/shared/http/defineRoute'
 import {
@@ -9,6 +11,7 @@ import {
 } from '@/src/modules/forecourt/application/fuelProductPricing'
 
 import {
+  CURRENCY_DECIMAL_PRICE_ENCODING,
   FUEL_PRICE_ENCODING,
   FUEL_PRICE_INPUT_PATTERN,
   FuelPricingInputError,
@@ -17,15 +20,28 @@ import {
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-const changeSchema = z.object({
-  priceEncoding: z.literal(FUEL_PRICE_ENCODING),
+const commonChangeFields = {
   applyNow: z.boolean(),
   effectiveAt: z.string().optional(),
-  entries: z.array(z.object({
-    productId: z.string().uuid(),
-    price: z.string().regex(FUEL_PRICE_INPUT_PATTERN),
-  })).min(1).max(99),
-})
+}
+const changeSchema = z.discriminatedUnion('priceEncoding', [
+  z.object({
+    ...commonChangeFields,
+    priceEncoding: z.literal(FUEL_PRICE_ENCODING),
+    entries: z.array(z.object({
+      productId: z.string().uuid(),
+      price: z.string().regex(FUEL_PRICE_INPUT_PATTERN),
+    })).min(1).max(99),
+  }),
+  z.object({
+    ...commonChangeFields,
+    priceEncoding: z.literal(CURRENCY_DECIMAL_PRICE_ENCODING),
+    entries: z.array(z.object({
+      productId: z.string().uuid(),
+      price: z.union([z.string().regex(CURRENCY_PRICE_INPUT_PATTERN), z.number().finite()]),
+    })).min(1).max(99),
+  }),
+])
 
 export const GET = defineGetRoute({
   roles: ['administrator', 'manager'],
@@ -38,9 +54,10 @@ export const POST = defineMutationRoute({
     if (body?.action === 'reconcile') {
       return ok(await reconcileActiveFuelProductPrices(user.stationId, user))
     }
-    // Do not reinterpret values submitted by an older decimal-entry page.
-    if (body?.priceEncoding !== FUEL_PRICE_ENCODING) {
-      return badRequest('Pricing input format changed. Reload the page and enter the raw DOMS price.')
+    // Require an explicit encoding; stale clients cannot silently change units.
+    if (body?.priceEncoding !== FUEL_PRICE_ENCODING &&
+        body?.priceEncoding !== CURRENCY_DECIMAL_PRICE_ENCODING) {
+      return badRequest('Specify priceEncoding as doms-wire-integer or currency-decimal. Reload an older pricing page.')
     }
     const parsed = changeSchema.safeParse(body)
     if (!parsed.success) return badRequest('Invalid Fuel product price update')
