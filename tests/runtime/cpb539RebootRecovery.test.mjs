@@ -111,19 +111,25 @@ test('failed i18n bootstrap is retried; concurrent callers share attempt and suc
   assert.equal(attempts, 2, 'successful initialization remains cached')
 })
 
-test('shared runtime stop waits for both stop handles before JPL teardown and drains bus on failure', async () => {
+test('shared runtime stop waits for both stop handles and drains heartbeat checkpoints even on failure', async () => {
   const implementation = sourceBetween(
     server, '  const stopRuntimeOnce = () => {', '\n  const acknowledgeSuspend =',
   )
-  for (const failing of [false, true]) {
+  for (const failing of [null, 'watcher', 'jpl', 'bus', 'heartbeat']) {
     const events = []
     let finishRuntime
     let finishWatcher
     let failWatcher
+    let finishHeartbeat
+    let failHeartbeat
     const runtimeWork = new Promise(resolve => { finishRuntime = resolve })
     const watcherWork = new Promise((resolve, reject) => {
       finishWatcher = resolve
       failWatcher = reject
+    })
+    const heartbeatWork = new Promise((resolve, reject) => {
+      finishHeartbeat = resolve
+      failHeartbeat = reject
     })
     const stopRuntimeOnce = runInNewContext(
       'let runtimeStop = null; let stopForecourtConfigWatcher = watcherStop;\n' +
@@ -132,24 +138,45 @@ test('shared runtime stop waits for both stop handles before JPL teardown and dr
         runtime: { stop: () => { events.push('runtime'); return runtimeWork } },
         watcherStop: () => { events.push('watcher'); return watcherWork },
         beginJplSuspension: () => events.push('inhibit JPL reconnect'),
-        shutdownJplTcpAdapter: async () => { events.push('JPL teardown') },
-        drainRuntimeBusListeners: async () => { events.push('bus drain') },
+        beginHeartbeatCheckpointDrain: () => events.push('inhibit heartbeat batching'),
+        shutdownJplTcpAdapter: async () => {
+          events.push('JPL teardown')
+          if (failing === 'jpl') throw new Error('jpl failure')
+        },
+        drainRuntimeBusListeners: async () => {
+          events.push('bus drain')
+          if (failing === 'bus') throw new Error('bus failure')
+        },
+        drainHeartbeatCheckpoints: () => {
+          events.push('heartbeat drain')
+          return heartbeatWork
+        },
       },
     )
     const work = stopRuntimeOnce()
     assert.equal(stopRuntimeOnce(), work, 'stop callers must share completion')
+    let settled = false
+    void work.then(() => { settled = true }, () => { settled = true })
     const outcome = failing
-      ? assert.rejects(work, /runtime or configuration watcher stop failed/)
+      ? assert.rejects(work, failing === 'watcher'
+        ? /runtime or configuration watcher stop failed/
+        : new RegExp(failing + ' failure'))
       : work
-    assert.deepEqual(events, ['inhibit JPL reconnect', 'runtime', 'watcher'])
-    if (failing) failWatcher(new Error('watcher failure'))
+    const started = ['inhibit JPL reconnect', 'inhibit heartbeat batching', 'runtime', 'watcher']
+    assert.deepEqual(events, started)
+    if (failing === 'watcher') failWatcher(new Error('watcher failure'))
     else finishWatcher()
     await new Promise(resolve => setImmediate(resolve))
-    assert.deepEqual(events, ['inhibit JPL reconnect', 'runtime', 'watcher'])
+    assert.deepEqual(events, started)
     finishRuntime()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(events, [...started, 'JPL teardown', 'bus drain', 'heartbeat drain'])
+    assert.equal(settled, false, 'shared runtime stop must await the heartbeat drain')
+    if (failing === 'heartbeat') failHeartbeat(new Error('heartbeat failure'))
+    else finishHeartbeat()
     await outcome
-    assert.deepEqual(events, [
-      'inhibit JPL reconnect', 'runtime', 'watcher', 'JPL teardown', 'bus drain',
-    ])
+    assert.equal(settled, true)
+    assert.equal(stopRuntimeOnce(), work, 'completed or rejected stop remains shared')
+    assert.deepEqual(events, [...started, 'JPL teardown', 'bus drain', 'heartbeat drain'])
   }
 })
