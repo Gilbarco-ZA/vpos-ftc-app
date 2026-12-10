@@ -53,7 +53,11 @@ import { getPostgresSuspendDiagnostics } from '@/src/platform/db/postgres/core'
 import { getJplPersistenceQueueDiagnostics } from '@/src/modules/forecourt/infrastructure/jpl/persistence'
 import { initializeHostedAdapterState } from '@/src/shared/forecourt/volatileAdapterState.cjs'
 import { getForecourtMaterializationQueueDiagnostics } from '@/src/modules/forecourt/infrastructure/persistence'
-import { getHeartbeatCheckpointBatchDiagnostics, flushHeartbeatCheckpoints } from '@/src/shared/runtime/heartbeats'
+import {
+  beginHeartbeatCheckpointDrain,
+  drainHeartbeatCheckpoints,
+  getHeartbeatCheckpointBatchDiagnostics,
+} from '@/src/shared/runtime/heartbeats'
 
 import { attachForecourtWs } from './server/forecourtWs'
 
@@ -237,7 +241,7 @@ async function main() {
   const stopRuntimeOnce = () => {
     if (!runtimeStop) {
       beginJplSuspension()
-      flushHeartbeatCheckpoints()
+      beginHeartbeatCheckpointDrain()
       runtimeStop = (async () => {
         const watcher = stopForecourtConfigWatcher
         stopForecourtConfigWatcher = null
@@ -254,7 +258,11 @@ async function main() {
           try {
             await shutdownJplTcpAdapter()
           } finally {
-            await drainRuntimeBusListeners()
+            try {
+              await drainRuntimeBusListeners()
+            } finally {
+              await drainHeartbeatCheckpoints()
+            }
           }
         }
       })()
