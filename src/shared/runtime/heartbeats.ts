@@ -29,6 +29,7 @@ type PersistedHeartbeat = ProcessHeartbeat & { checkpoint: string }
 declare global {
   var __vposHeartbeatWritePolicy: HeartbeatWritePolicy<ProcessHeartbeat> | undefined
   var __vposHeartbeatCheckpointBatcher: HeartbeatCheckpointBatcher | undefined
+  var __vposHeartbeatCheckpointStopping: boolean | undefined
 }
 
 const heartbeatWrites = (globalThis.__vposHeartbeatWritePolicy ??=
@@ -50,8 +51,13 @@ export function getHeartbeatCheckpointBatchDiagnostics() {
   return getHeartbeatCheckpointBatcher().diagnostics()
 }
 
-export function flushHeartbeatCheckpoints() {
+export function beginHeartbeatCheckpointDrain() {
+  globalThis.__vposHeartbeatCheckpointStopping = true
   globalThis.__vposHeartbeatCheckpointBatcher?.flush()
+}
+
+export async function drainHeartbeatCheckpoints() {
+  await globalThis.__vposHeartbeatCheckpointBatcher?.drain()
 }
 
 function heartbeatKey(stationId: string, processName: string) {
@@ -118,7 +124,8 @@ export async function upsertProcessHeartbeat(input: {
         hosted: process.env.VPOS_MANAGED_BY_START_SH === '1',
         enabled: process.env.VPOS_HEARTBEAT_BATCH_ENABLED !== '0',
         checkpointMs: heartbeatCheckpointMs(),
-        suspending: globalThis.__vposLifecycleSuspending === true,
+        suspending: globalThis.__vposLifecycleSuspending === true ||
+          globalThis.__vposHeartbeatCheckpointStopping === true,
       })) {
         return await getHeartbeatCheckpointBatcher().enqueue(checkpoint)
       }
