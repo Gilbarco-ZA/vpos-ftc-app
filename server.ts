@@ -53,6 +53,11 @@ import { getPostgresSuspendDiagnostics } from '@/src/platform/db/postgres/core'
 import { getJplPersistenceQueueDiagnostics } from '@/src/modules/forecourt/infrastructure/jpl/persistence'
 import { initializeHostedAdapterState } from '@/src/shared/forecourt/volatileAdapterState.cjs'
 import { getForecourtMaterializationQueueDiagnostics } from '@/src/modules/forecourt/infrastructure/persistence'
+import {
+  beginHeartbeatCheckpointDrain,
+  drainHeartbeatCheckpoints,
+  getHeartbeatCheckpointBatchDiagnostics,
+} from '@/src/shared/runtime/heartbeats'
 
 import { attachForecourtWs } from './server/forecourtWs'
 
@@ -236,6 +241,7 @@ async function main() {
   const stopRuntimeOnce = () => {
     if (!runtimeStop) {
       beginJplSuspension()
+      beginHeartbeatCheckpointDrain()
       runtimeStop = (async () => {
         const watcher = stopForecourtConfigWatcher
         stopForecourtConfigWatcher = null
@@ -252,7 +258,11 @@ async function main() {
           try {
             await shutdownJplTcpAdapter()
           } finally {
-            await drainRuntimeBusListeners()
+            try {
+              await drainRuntimeBusListeners()
+            } finally {
+              await drainHeartbeatCheckpoints()
+            }
           }
         }
       })()
@@ -277,6 +287,7 @@ async function main() {
         getForecourtMaterializationQueueDiagnostics(),
         getPostgresSuspendDiagnostics(),
         getRuntimeBusSuspendDiagnostics(),
+        getHeartbeatCheckpointBatchDiagnostics(),
         { active: activeHttpRequests, queued: 0, failed: 0 },
       ]
       const result = await awaitQueuesDrained(readQueues, checkPostgresHealth, {
@@ -288,7 +299,7 @@ async function main() {
           reason: result.reason,
           queues: Object.fromEntries([
             'jplPersistence', 'jplEvents', 'forecourtMaterialization',
-            'postgres', 'runtimeBus', 'http',
+            'postgres', 'runtimeBus', 'heartbeatCheckpoints', 'http',
           ].map((name, index) => [name, readQueues()[index]])),
         })
       } else {
@@ -426,6 +437,7 @@ async function main() {
       },
       postgres: getPostgresPoolDiagnostics(),
       queryCounters: readQueryCountersIfDue(),
+      heartbeatCheckpoints: getHeartbeatCheckpointBatchDiagnostics(),
       jplPersistence: getJplPersistenceQueueDiagnostics(),
       jplEventProcessing: getJplEventProcessingQueueDiagnostics(),
       forecourtMaterialization: getForecourtMaterializationQueueDiagnostics(),
