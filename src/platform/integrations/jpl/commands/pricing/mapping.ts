@@ -1,10 +1,3 @@
-import {
-  CURRENCY_DECIMAL_PRICE_ENCODING,
-  DOMS_WIRE_PRICE_ENCODING,
-  encodeCurrencyDecimalPrice,
-  MAX_DOMS_WIRE_PRICE,
-} from '@/src/shared/forecourt/priceEncoding'
-
 import type { PriceBank, PriceEntry } from './contracts'
 
 export const ZERO_FC_DATE_TIME = '00000000000000'
@@ -77,49 +70,22 @@ export const toFcDateTime = (value: unknown): string => {
   return formatFcDateTime(date)
 }
 
-const validateWirePrice = (text: string): string => {
-  if (text !== text.trim() || !/^\d+$/.test(text) || Number(text) > MAX_DOMS_WIRE_PRICE) {
-    throw new Error('DOMS FC_PRICE_E requires an integer from 0 to 999999')
-  }
-  return text.length <= 6 ? text : text.replace(/^0+(?=\d)/, '')
-}
-
-export const normalizePriceValue = (
-  value: unknown,
-  encoding?: unknown,
-  unitPriceDecimals?: number,
-): string => {
-  if (encoding === CURRENCY_DECIMAL_PRICE_ENCODING) {
-    if (unitPriceDecimals === undefined) {
-      throw new Error('Station unit-price precision is unavailable')
-    }
-    return encodeCurrencyDecimalPrice(value, unitPriceDecimals)
-  }
-
-  if (encoding === DOMS_WIRE_PRICE_ENCODING) {
-    if (typeof value !== 'string' && typeof value !== 'number') {
-      throw new Error('Invalid raw DOMS price')
-    }
-    return validateWirePrice(String(value))
-  }
-  if (encoding !== undefined) throw new Error('Unsupported fuel price encoding')
-
-  // Preserve the historical unmarked POS contract: integer values are wire
-  // prices, decimal values are rounded to two decimal places. New clients
-  // should use the explicit encoding for station-aware currency amounts.
+export const normalizePriceValue = (value: unknown) => {
   if (typeof value === 'number' && Number.isFinite(value)) {
-    if (value < 0) throw new Error('Invalid price value')
-    return validateWirePrice(String(Number.isInteger(value) ? value : Math.round(value * 100)))
+    if (Number.isInteger(value)) return String(Math.trunc(value))
+    return String(Math.round(value * 100))
   }
+
   const text = String(value ?? '').trim()
   if (!text) throw new Error('Missing price value')
-  if (/^\d+$/.test(text)) return validateWirePrice(text)
+  if (/^\d+$/.test(text)) return text
 
   const normalized = text.replace(/,/g, '.')
   if (/^\d+(\.\d+)?$/.test(normalized)) {
-    return validateWirePrice(String(Math.round(Number(normalized) * 100)))
+    return String(Math.round(Number(normalized) * 100))
   }
-  throw new Error('Invalid price value')
+
+  throw new Error(`Invalid price value: ${text}`)
 }
 
 const asIdList = (input: unknown): string[] => {
@@ -149,26 +115,7 @@ const asPriceMatrix = (input: unknown): string[][] => {
 
 export const extractEntries = (
   payload: Record<string, unknown>,
-  unitPriceDecimals?: number,
 ): PriceEntry[] => {
-  const encoding = payload.priceEncoding
-  if (encoding !== undefined &&
-      encoding !== DOMS_WIRE_PRICE_ENCODING &&
-      encoding !== CURRENCY_DECIMAL_PRICE_ENCODING) {
-    throw new Error('Unsupported fuel price encoding')
-  }
-  const explicit = encoding !== undefined
-  const priceOf = (obj: Record<string, unknown>) => {
-    if (encoding === CURRENCY_DECIMAL_PRICE_ENCODING && obj.price_e != null) {
-      throw new Error('price_e is a raw DOMS wire field; use price for currency-decimal input')
-    }
-    const prices = [obj.price, obj.price_e, obj.pricePerLiter, obj.amount, obj.value]
-    if (explicit && prices.filter(value => value != null).length > 1) {
-      throw new Error('Specify one price field per entry')
-    }
-    return prices.find(value => value != null)
-  }
-
   const listCandidates = [
     payload.entries,
     payload.gradePrices,
@@ -181,16 +128,11 @@ export const extractEntries = (
     const entries: PriceEntry[] = []
 
     for (const item of candidate) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        if (explicit) throw new Error('Invalid price entry')
-        continue
-      }
+      if (!item || typeof item !== 'object') continue
       const obj = item as Record<string, unknown>
-      const rawPrice = priceOf(obj)
-      if (rawPrice == null) {
-        if (explicit) throw new Error('Missing price value')
-        continue
-      }
+      const rawPrice =
+        obj.price ?? obj.price_e ?? obj.pricePerLiter ?? obj.amount ?? obj.value
+      if (rawPrice == null) continue
 
       entries.push({
         productId:
@@ -207,14 +149,19 @@ export const extractEntries = (
             : obj.fcPriceGroupId != null
               ? toId2String(obj.fcPriceGroupId, '')
               : undefined,
-        price: normalizePriceValue(rawPrice, encoding, unitPriceDecimals),
+        price: normalizePriceValue(rawPrice),
       })
     }
 
-    if (entries.length || explicit) return entries
+    if (entries.length) return entries
   }
 
-  const rawPrice = priceOf(payload)
+  const rawPrice =
+    payload.price ??
+    payload.price_e ??
+    payload.pricePerLiter ??
+    payload.amount ??
+    payload.value
   if (rawPrice == null) return []
 
   return [
@@ -235,7 +182,7 @@ export const extractEntries = (
           : payload.fcPriceGroupId != null
             ? toId2String(payload.fcPriceGroupId, '')
             : undefined,
-      price: normalizePriceValue(rawPrice, encoding, unitPriceDecimals),
+      price: normalizePriceValue(rawPrice),
     },
   ]
 }
