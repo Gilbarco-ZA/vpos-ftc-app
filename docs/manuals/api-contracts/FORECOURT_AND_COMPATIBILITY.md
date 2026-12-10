@@ -198,14 +198,6 @@ Known VPOS/JPL fields include:
 
 ```ts
 interface ChangeGradePricesRequest {
-  priceEncoding?: 'doms-wire-integer' | 'currency-decimal'
-  applyNow?: boolean
-  effectiveAt?: string
-  entries?: Array<{
-    gradeId: string | number
-    priceGroupId?: string | number
-    price: string | number
-  }>
   subCode?: string
   SubCode?: string
   userId?: string
@@ -230,18 +222,6 @@ interface ChangeGradePricesRequest {
 
 A successful request can also create/update VPOS pending-price-set state and append price schedule events.
 
-For new integrations, explicitly identify the price units. For a station with two unit-price decimals, the following immediate request sends raw FC_PRICE_E value `2534` for grade 02:
-
-```json
-{
-  "priceEncoding": "currency-decimal",
-  "applyNow": true,
-  "entries": [{ "gradeId": "02", "price": "25.34" }]
-}
-```
-
-A JSON number is also accepted in currency-decimal mode, including a whole monetary amount such as `200`. Prefer decimal strings to avoid client-side floating-point artefacts. The server uses the authenticated station's unit-price precision (0–3) and converts exactly once. Excess nonzero fractional digits, negative amounts, unsupported encodings and values exceeding raw `999999` are rejected. The controller-level command permits raw zero. Explicit wire mode accepts integer strings or numbers without rescaling. An absent marker preserves the historical POS contract: whole numbers and integer strings are raw, while fractional numbers and decimal-point/comma strings use the historical two-place rounding. Do not use that implicit decimal interpretation at stations with a different configured precision. The encoding applies to the entry prices, not to `price_e` (a raw wire field) or the full `FcPriceGroups` matrix. Do not mix price aliases in an explicit entry. The queued `CHANGE_GRADE_PRICES` command accepts the same marker within its payload. Use the explicit marker only once the receiving FTC release supports it; old legacy implementations may ignore it.
-
 #### `GET /api/setup/forecourt/pricing/products` and `POST /api/setup/forecourt/pricing/products`
 
 The product-level route requires an administrator or manager session and the existing CSRF protection for POST. GET returns mapped Fuel product records and `unitPriceDecimals`. Use the returned product record UUID (`id`) as the entry's `productId`, not a display product code or grade number. For example:
@@ -258,8 +238,7 @@ The product-level route requires an administrator or manager session and the exi
 
 This route requires the top-level encoding marker. In `doms-wire-integer` mode the price must be an integer string, as submitted by the existing frontend. In `currency-decimal` mode it may be a decimal string or JSON number, converted at station precision. The price must be positive and representable in the FC_PRICE_E range. Supply `applyNow: false` and controller-local `effectiveAt` for scheduled changes. Use the existing CSRF token header/body mechanism, unchanged.
 
-The product-level command updates the selected grade across price groups and synchronizes the selected catalogue products only after a verified immediate active-bank readback. Scheduled or unverified changes defer catalogue sync. POST `{"action":"reconcile"}` with the existing authentication and CSRF requirements to reconcile the actual active bank without another price mutation. The legacy grade-level command retains its existing response and synchronization semantics. An acknowledged update is not proof of physical dispenser activation; read back the active bank before any retry.
-
+The product-level command updates the selected grade across price groups and synchronizes the selected catalogue products only after a verified immediate active-bank readback. Scheduled or unverified changes defer catalogue sync. POST `{"action":"reconcile"}` with the existing authentication and CSRF requirements to reconcile the actual active bank without another price mutation. The new encoding applies to this product endpoint only. Legacy grade-level and queued JPL command contracts are unchanged. Use the new encoding only after upgrading FTC. An acknowledged update is not proof of physical dispenser activation; read back the active bank before any retry.
 
 #### `POST /api/pos/doms/clearPendingPriceSet`
 
