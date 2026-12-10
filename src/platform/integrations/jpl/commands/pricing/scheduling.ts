@@ -1,9 +1,8 @@
 import type { JplCommandContext } from '@/src/platform/integrations/jpl/commands/contracts'
 
 import { logger } from '@/src/shared/utils/logger'
-import { CURRENCY_DECIMAL_PRICE_ENCODING } from '@/src/shared/forecourt/priceEncoding'
 
-import type { PriceEntry, ResolvedPricingCommandDeps } from './contracts'
+import type { ResolvedPricingCommandDeps } from './contracts'
 import {
   extractEntries,
   extractExplicitPriceBank,
@@ -63,24 +62,7 @@ export async function handleChangeGradePrices(
 ) {
   const { client, cmd, timeoutMs } = context
   const payload = ((cmd as any).payload ?? {}) as Record<string, unknown>
-  let precision: number | undefined
-  if (payload.priceEncoding === CURRENCY_DECIMAL_PRICE_ENCODING) {
-    try {
-      precision = await deps.getUnitPriceDecimals?.(context.stationId)
-    } catch {
-      return { ok: false, accepted: false, error: 'Unable to resolve station unit-price precision' }
-    }
-  }
-  let entries: PriceEntry[]
-  try {
-    entries = extractEntries(payload, precision)
-  } catch (error) {
-    return {
-      ok: false,
-      accepted: false,
-      error: error instanceof Error ? error.message : 'Invalid price entries',
-    }
-  }
+  const entries = extractEntries(payload)
   if (!entries.length) {
     return {
       ok: false,
@@ -137,11 +119,6 @@ export async function handleChangeGradePrices(
   }
 
   const mergedBank = mergePriceBank(baseBank, entries)
-  // Full price-bank cells are always FC_PRICE_E wire integers, never currency
-  // amounts. Reject invalid cells before any pending-set clear or mutation.
-  if (mergedBank.fcPriceGroups.some(row => row.some(price => !/^\d{1,6}$/.test(price)))) {
-    return { ok: false, accepted: false, error: 'DOMS price bank contains an invalid FC_PRICE_E value' }
-  }
   if (
     !applyNow &&
     statusBeforeResult.supportsPendingQueue &&
