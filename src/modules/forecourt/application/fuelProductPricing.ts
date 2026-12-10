@@ -20,6 +20,7 @@ import {
   buildFuelPriceEntries,
   resolveImportedFuelGrade,
   type FuelPricingProduct,
+  type PriceEncoding,
 } from '../domain/fuelProductPricing'
 
 export async function getFuelPricingProducts(stationId: string) {
@@ -137,13 +138,13 @@ async function withManualPricingOperation<T>(stationId: string, run: () => Promi
 export async function changeFuelProductPrices(
   stationId: string,
   actor: PricingActor,
-  input: { applyNow: boolean; effectiveAt?: string; entries: unknown },
+  input: { applyNow: boolean; effectiveAt?: string; entries: unknown; priceEncoding?: PriceEncoding },
   overrides: Partial<FuelPricingDeps> = {},
 ) {
   const deps = { ...defaultDeps, ...overrides }
   return await withManualPricingOperation(stationId, async () => {
     const { products, unitPriceDecimals } = await deps.getProducts(stationId)
-    const entries = buildFuelPriceEntries(products, input.entries, unitPriceDecimals)
+    const entries = buildFuelPriceEntries(products, input.entries, unitPriceDecimals, input.priceEncoding)
     if (!input.applyNow && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(input.effectiveAt ?? '')) {
       throw new FuelPricingInputError('Select a valid controller-local activation date and time')
     }
