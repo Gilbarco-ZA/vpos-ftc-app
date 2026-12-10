@@ -339,7 +339,7 @@ it('explicit decimal POS updates use station precision once and preserve the oth
       }),
     )
     assert.equal(result.ok, true)
-    assert.equal(result.data.verifiedOnController, true)
+    assert.equal(result.data?.verifiedOnController, true)
     assert.equal(writes, 1)
     assert.equal(settingsReads, 1)
   }
@@ -361,7 +361,7 @@ it('raw POS updates do not read station precision or rescale the price', async (
     }),
   )
   assert.equal(result.ok, true)
-  assert.equal(result.data.verifiedOnController, true)
+  assert.equal(result.data?.verifiedOnController, true)
 })
 
 it('explicit decimal scheduled requests retain the original pending-queue semantics', async () => {
@@ -386,8 +386,8 @@ it('explicit decimal scheduled requests retain the original pending-queue semant
     }),
   )
   assert.equal(result.ok, true)
-  assert.equal(result.data.applyNow, false)
-  assert.equal(result.data.verifiedOnController, true)
+  assert.equal(result.data?.applyNow, false)
+  assert.equal(result.data?.verifiedOnController, true)
   assert.equal(writes, 1)
 })
 
