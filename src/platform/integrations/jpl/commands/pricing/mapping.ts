@@ -78,7 +78,7 @@ export const toFcDateTime = (value: unknown): string => {
 }
 
 const validateWirePrice = (text: string): string => {
-  if (!/^\d+$/.test(text) || Number(text) > MAX_DOMS_WIRE_PRICE) {
+  if (text !== text.trim() || !/^\d+$/.test(text) || Number(text) > MAX_DOMS_WIRE_PRICE) {
     throw new Error('DOMS FC_PRICE_E requires an integer from 0 to 999999')
   }
   return text.length <= 6 ? text : text.replace(/^0+(?=\d)/, '')
