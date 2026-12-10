@@ -45,6 +45,7 @@ export type ChangePriceSetResult = PriceSetResult & {
 }
 
 export type PricingCommandDeps = {
+  getUnitPriceDecimals?: (stationId: string) => Promise<number>
   readPriceSetStatus?: (
     client: any,
     timeoutMs: number,
@@ -73,4 +74,5 @@ export type PricingCommandDeps = {
   ) => Promise<PriceSetResult>
 }
 
-export type ResolvedPricingCommandDeps = Required<PricingCommandDeps>
+export type ResolvedPricingCommandDeps = Required<Omit<PricingCommandDeps, 'getUnitPriceDecimals'>> &
+  Pick<PricingCommandDeps, 'getUnitPriceDecimals'>
