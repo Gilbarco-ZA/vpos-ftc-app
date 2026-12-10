@@ -2,6 +2,12 @@ import { query, queryAll, queryOne } from '@/src/platform/db/postgres'
 
 import { heartbeatCheckpointMs } from './heartbeat-timing'
 import { HeartbeatWritePolicy } from './heartbeat-write-policy'
+import {
+  HeartbeatCheckpointBatcher,
+  buildHeartbeatCheckpointBatch,
+  canBatchHeartbeatCheckpoint,
+  type HeartbeatCheckpointRow,
+} from './heartbeat-checkpoint-batch'
 
 export type ProcessHeartbeat = {
   stationId: string
@@ -22,10 +28,31 @@ type PersistedHeartbeat = ProcessHeartbeat & { checkpoint: string }
 
 declare global {
   var __vposHeartbeatWritePolicy: HeartbeatWritePolicy<ProcessHeartbeat> | undefined
+  var __vposHeartbeatCheckpointBatcher: HeartbeatCheckpointBatcher | undefined
 }
 
 const heartbeatWrites = (globalThis.__vposHeartbeatWritePolicy ??=
   new HeartbeatWritePolicy<ProcessHeartbeat>(heartbeatCheckpointMs()))
+
+function getHeartbeatCheckpointBatcher() {
+  return (globalThis.__vposHeartbeatCheckpointBatcher ??= new HeartbeatCheckpointBatcher(
+    async rows => {
+      const { sql, params } = buildHeartbeatCheckpointBatch(rows)
+      return await queryAll<HeartbeatCheckpointRow>(sql, params)
+    },
+    () => globalThis.__vposLifecycleSuspending === true,
+  ))
+}
+
+// Include pending collection work in lifecycle readiness as well as the
+// existing PostgreSQL pool diagnostics, which see only dispatched queries.
+export function getHeartbeatCheckpointBatchDiagnostics() {
+  return getHeartbeatCheckpointBatcher().diagnostics()
+}
+
+export function flushHeartbeatCheckpoints() {
+  globalThis.__vposHeartbeatCheckpointBatcher?.flush()
+}
 
 function heartbeatKey(stationId: string, processName: string) {
   return JSON.stringify([stationId, processName])
@@ -84,7 +111,17 @@ export async function upsertProcessHeartbeat(input: {
   await heartbeatWrites.write(
     heartbeatKey(stationId, processName),
     heartbeatSignature(observation),
-    async () => {
+    async routine => {
+      const checkpoint = { stationId, processName, pid, status, connected, metrics, lastError, restartCount }
+      if (canBatchHeartbeatCheckpoint(checkpoint, {
+        routine,
+        hosted: process.env.VPOS_MANAGED_BY_START_SH === '1',
+        enabled: process.env.VPOS_HEARTBEAT_BATCH_ENABLED !== '0',
+        checkpointMs: heartbeatCheckpointMs(),
+        suspending: globalThis.__vposLifecycleSuspending === true,
+      })) {
+        return await getHeartbeatCheckpointBatcher().enqueue(checkpoint)
+      }
       const row = await queryOne<{ checkpoint: string }>(
         `INSERT INTO process_heartbeats
            (station_id, process_name, pid, status, connected, metrics, last_error, restart_count, last_heartbeat_at)
