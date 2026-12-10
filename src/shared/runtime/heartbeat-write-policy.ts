@@ -15,7 +15,7 @@ export class HeartbeatWritePolicy<T = unknown> {
     private readonly now = () => performance.now(),
   ) {}
 
-  async write(key: string, signature: string, persist: () => Promise<string | void>, observation?: T) {
+  async write(key: string, signature: string, persist: (routine: boolean) => Promise<string | void>, observation?: T) {
     let entry = this.entries.get(key)
     if (!entry) {
       entry = { users: 0, generation: 0 }
@@ -38,7 +38,7 @@ export class HeartbeatWritePolicy<T = unknown> {
       // publishes the new observation before persistence succeeds.
       if (last?.signature !== signature) entry.state = undefined
       const pending = Promise.resolve().then(async () => {
-        const checkpoint = await persist()
+        const checkpoint = await persist(last?.signature === signature)
         if (entry.generation === generation) {
           entry.state = { signature, writtenAt: this.now(), checkpoint, observation }
         }
