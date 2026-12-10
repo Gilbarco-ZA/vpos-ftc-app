@@ -74,7 +74,7 @@ export function encodeFuelPrice(
   if (encoding !== FUEL_PRICE_ENCODING) {
     throw new FuelPricingInputError('Unsupported fuel price encoding')
   }
-  if (typeof input !== 'string' || !FUEL_PRICE_INPUT_PATTERN.test(input)) {
+  if (typeof input !== 'string' || input !== input.trim() || !FUEL_PRICE_INPUT_PATTERN.test(input)) {
     throw new FuelPricingInputError('Enter a raw whole-number DOMS price without a decimal point')
   }
   const wire = input.replace(/^0+(?=\d)/, '')
