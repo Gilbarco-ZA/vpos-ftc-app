@@ -23,12 +23,6 @@ import {
 export const resolvePricingCommandDeps = (
   dependencyOverrides: PricingCommandDeps = {},
 ): ResolvedPricingCommandDeps => ({
-  getUnitPriceDecimals: dependencyOverrides.getUnitPriceDecimals ?? (async stationId => {
-    const { getStationSettings } = await import('@/src/platform/config/station-settings')
-    const settings = await getStationSettings(stationId)
-    if (!settings) throw new Error('Station unit-price settings are unavailable')
-    return Number(settings.unit_price_decimals ?? 2)
-  }),
   readPriceSetStatus:
     dependencyOverrides.readPriceSetStatus ?? readPriceSetStatus,
   readCurrentPriceSet:
