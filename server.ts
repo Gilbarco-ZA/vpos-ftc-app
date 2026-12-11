@@ -72,6 +72,13 @@ const { awaitQueuesDrained } = require('./src/platform/runtime/persist-readiness
   ) => Promise<{ ok: boolean; status: string; reason?: string }>
 }
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { nativeStartupProof } = require('./src/platform/runtime/native-startup-proof.cjs') as {
+  nativeStartupProof: (
+    req: http.IncomingMessage,
+    state: { enabled: boolean; token: string | null; suspending: boolean },
+  ) => { statusCode: number; body: { ok: boolean; status?: string; pid?: number } }
+}
 
 bootstrapRuntimeEnvironment()
 
@@ -231,6 +238,9 @@ async function main() {
     throw new Error(`Invalid PORT value: ${String(port)}`)
 
   const lifecycleToken = prepareLifecycleToken()
+  const nativeStartupProofEnabled =
+    process.env.VPOS_MANAGED_BY_START_SH === '1' &&
+    process.env.VPOS_CPB579_NATIVE_STARTUP === '1'
   let runtime: ReturnType<typeof startLocalServerRuntime> | null = null
   let stopForecourtConfigWatcher: (() => Promise<void>) | null = null
   let runtimeStop: Promise<void> | null = null
@@ -348,6 +358,14 @@ async function main() {
   let nextHandler: http.RequestListener | null = null
   const server = maybeHttpsServer((req, res) => {
     const pathname = (req.url || '').split('?', 1)[0]
+    if (pathname === '/_vpos/internal/native-startup-proof') {
+      const proof = nativeStartupProof(req, {
+        enabled: nativeStartupProofEnabled,
+        token: lifecycleToken,
+        suspending,
+      })
+      return sendJson(res, proof.statusCode, proof.body)
+    }
     if (pathname === '/_vpos/internal/persist') {
       if (req.method !== 'POST' || !lifecycleToken ||
           !isLoopback(req.socket.remoteAddress) ||
