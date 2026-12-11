@@ -222,6 +222,24 @@ interface ChangeGradePricesRequest {
 
 A successful request can also create/update VPOS pending-price-set state and append price schedule events.
 
+#### `GET /api/setup/forecourt/pricing/products` and `POST /api/setup/forecourt/pricing/products`
+
+The product-level route requires an administrator or manager session and the existing CSRF protection for POST. GET returns mapped Fuel product records and `unitPriceDecimals`. Use the returned product record UUID (`id`) as the entry's `productId`, not a display product code or grade number. For example:
+
+```json
+{
+  "priceEncoding": "currency-decimal",
+  "applyNow": true,
+  "entries": [
+    { "productId": "a4016d78-20de-4e0b-867d-2aa1721bb1a1", "price": "25.34" }
+  ]
+}
+```
+
+This route requires the top-level encoding marker. In `doms-wire-integer` mode the price must be an integer string, as submitted by the existing frontend. In `currency-decimal` mode it may be a decimal string or JSON number, converted at station precision. The price must be positive and representable in the FC_PRICE_E range. Supply `applyNow: false` and controller-local `effectiveAt` for scheduled changes. Use the existing CSRF token header/body mechanism, unchanged.
+
+The product-level command updates the selected grade across price groups and synchronizes the selected catalogue products only after a verified immediate active-bank readback. Scheduled or unverified changes defer catalogue sync. POST `{"action":"reconcile"}` with the existing authentication and CSRF requirements to reconcile the actual active bank without another price mutation. The new encoding applies to this product endpoint only. Legacy grade-level and queued JPL command contracts are unchanged. Use the new encoding only after upgrading FTC. An acknowledged update is not proof of physical dispenser activation; read back the active bank before any retry.
+
 #### `POST /api/pos/doms/clearPendingPriceSet`
 
 ```ts

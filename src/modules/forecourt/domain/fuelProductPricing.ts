@@ -1,3 +1,14 @@
+import {
+  CURRENCY_DECIMAL_PRICE_ENCODING,
+  DOMS_WIRE_PRICE_ENCODING,
+  encodeCurrencyDecimalPrice,
+  MAX_DOMS_WIRE_PRICE,
+  type PriceEncoding,
+} from '@/src/shared/forecourt/priceEncoding'
+
+export { CURRENCY_DECIMAL_PRICE_ENCODING, MAX_DOMS_WIRE_PRICE }
+export type { PriceEncoding }
+
 export type FuelPricingProduct = {
   id: string
   productId: string
@@ -33,11 +44,10 @@ export function resolveImportedFuelGrade(
     : null
 }
 
-// Manual prices are raw FC_PRICE_E integers, not decimal currency amounts.
-// DPP FC_PRICE_E supports 0..999999; never rescale or truncate the wire value.
-export const FUEL_PRICE_ENCODING = 'doms-wire-integer' as const
+// Frontend inputs remain raw FC_PRICE_E integers. API clients can explicitly
+// opt into currency-decimal amounts; never infer the encoding from the input.
+export const FUEL_PRICE_ENCODING = DOMS_WIRE_PRICE_ENCODING
 export const FUEL_PRICE_INPUT_PATTERN = /^\d{1,10}$/
-export const MAX_DOMS_WIRE_PRICE = 999999
 
 function assertUnitPriceDecimals(decimals: number) {
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 3) {
@@ -45,9 +55,26 @@ function assertUnitPriceDecimals(decimals: number) {
   }
 }
 
-export function encodeFuelPrice(input: unknown, decimals: number): string {
+export function encodeFuelPrice(
+  input: unknown,
+  decimals: number,
+  encoding: PriceEncoding = FUEL_PRICE_ENCODING,
+): string {
   assertUnitPriceDecimals(decimals)
-  if (typeof input !== 'string' || !FUEL_PRICE_INPUT_PATTERN.test(input)) {
+  if (encoding === CURRENCY_DECIMAL_PRICE_ENCODING) {
+    let wire: string
+    try {
+      wire = encodeCurrencyDecimalPrice(input, decimals)
+    } catch (error) {
+      throw new FuelPricingInputError(error instanceof Error ? error.message : 'Invalid currency price')
+    }
+    if (wire === '0') throw new FuelPricingInputError('Price must be greater than zero')
+    return wire
+  }
+  if (encoding !== FUEL_PRICE_ENCODING) {
+    throw new FuelPricingInputError('Unsupported fuel price encoding')
+  }
+  if (typeof input !== 'string' || input !== input.trim() || !FUEL_PRICE_INPUT_PATTERN.test(input)) {
     throw new FuelPricingInputError('Enter a raw whole-number DOMS price without a decimal point')
   }
   const wire = input.replace(/^0+(?=\d)/, '')
@@ -105,6 +132,7 @@ export function buildFuelPriceEntries(
   products: FuelPricingProduct[],
   entries: unknown,
   decimals: number,
+  encoding: PriceEncoding = FUEL_PRICE_ENCODING,
 ) {
   if (!Array.isArray(entries) || !entries.length || entries.length > products.length) {
     throw new FuelPricingInputError('Select at least one mapped Fuel product')
@@ -116,6 +144,6 @@ export function buildFuelPriceEntries(
       throw new FuelPricingInputError('Select a distinct, mapped Fuel product')
     }
     seen.add(product.gradeId)
-    return { product, gradeId: product.gradeId, price: encodeFuelPrice(entry.price, decimals) }
+    return { product, gradeId: product.gradeId, price: encodeFuelPrice(entry.price, decimals, encoding) }
   })
 }
